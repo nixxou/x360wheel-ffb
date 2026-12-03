@@ -92,8 +92,21 @@ impl G920Device {
     fn open(slot: usize, ffb: FfbSink, rotation: u16) -> Result<G920Device, String> {
         let mut pid = crate::pid::PidDevice::default();
         let mut hidpp = crate::g920::Hidpp::new(rotation);
+        let mut seen = 0u64;
         let handler: crate::winuhid::Handler = Box::new(move |req| {
             use crate::winuhid::{Reply, Request};
+            // Les 40 premières requêtes, puis une sur 2000, dans le journal (diagnostic).
+            seen += 1;
+            if seen <= 40 || seen % 2000 == 0 {
+                let (kind, bytes): (&str, &[u8]) = match &req {
+                    Request::Write(d) => ("write", d),
+                    Request::SetFeature(d) => ("set feature", d),
+                    Request::GetFeature(_) => ("get feature", &[]),
+                };
+                let head: Vec<String> = bytes.iter().take(12).map(|b| format!("{b:02x}")).collect();
+                let id = if let Request::GetFeature(id) = &req { format!(" id {id:02x}") } else { String::new() };
+                crate::journal::push(format!("G920 P{} #{seen} {kind}{id} {}", slot + 1, head.join(" ")));
+            }
             match req {
                 Request::Write(d) => {
                     if let Some((reply, packets)) = hidpp.handle(d) {
@@ -131,6 +144,7 @@ impl G920Device {
             },
             handler,
         )?;
+        crate::journal::push(trf!("Virtual G920 P{} created", "G920 virtuel J{} créé", slot + 1));
         Ok(G920Device { dev, slot, last: std::sync::Mutex::new([0; 10]) })
     }
 
@@ -140,6 +154,12 @@ impl G920Device {
         // Disposition et inversion des pédales d'un vrai G920 : les réglages d'ordre des
         // boutons et de pédales combinées ne s'appliquent pas à ce périphérique.
         crate::g920::input_report(o.steering, o.throttle, o.brake, 0.0, crate::g920::buttons_from_wheel(o.raw_buttons), hat)
+    }
+}
+
+impl Drop for G920Device {
+    fn drop(&mut self) {
+        crate::journal::push(trf!("Virtual G920 P{} removed", "G920 virtuel J{} supprimé", self.slot + 1));
     }
 }
 

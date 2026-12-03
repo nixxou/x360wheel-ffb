@@ -9,10 +9,28 @@ static LINES: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 pub fn push(msg: impl Into<String>) {
     let now = chrono_like_now();
+    let line = format!("{now}  {}", msg.into());
+    append_to_file(&line);
     let mut lines = LINES.lock().unwrap();
-    lines.push_back(format!("{now}  {}", msg.into()));
+    lines.push_back(line);
     while lines.len() > MAX_LINES {
         lines.pop_front();
+    }
+}
+
+/// Copie du journal dans %LOCALAPPDATA%\x360wheel-ffb\journal.log (rapports de bug, et
+/// lecture possible quand l'application tourne en administrateur). Le fichier repart à zéro
+/// au-delà de 1 Mo.
+fn append_to_file(line: &str) {
+    use std::io::Write;
+    let Some(dir) = dirs::data_local_dir().map(|d| d.join("x360wheel-ffb")) else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("journal.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1_000_000) {
+        let _ = std::fs::remove_file(&path);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{line}");
     }
 }
 
