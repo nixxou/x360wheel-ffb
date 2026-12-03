@@ -81,6 +81,38 @@ impl RootDriver {
         Ok(())
     }
 
+    /// Active ou désactive les périphériques du pilote (comme le Gestionnaire de périphériques).
+    /// Renvoie le nombre de périphériques changés.
+    pub fn set_enabled(&self, enable: bool) -> Result<usize, String> {
+        let mut changed = 0;
+        let mut failure = None;
+        self.for_each_device(false, |set, dev| {
+            let params = SP_PROPCHANGE_PARAMS {
+                ClassInstallHeader: SP_CLASSINSTALL_HEADER {
+                    cbSize: std::mem::size_of::<SP_CLASSINSTALL_HEADER>() as u32,
+                    InstallFunction: DIF_PROPERTYCHANGE,
+                },
+                StateChange: if enable { DICS_ENABLE } else { DICS_DISABLE },
+                Scope: DICS_FLAG_GLOBAL,
+                HwProfile: 0,
+            };
+            let ok = unsafe {
+                SetupDiSetClassInstallParamsW(set, dev, &params.ClassInstallHeader, std::mem::size_of::<SP_PROPCHANGE_PARAMS>() as u32) != 0
+                    && SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set, dev) != 0
+            };
+            if ok {
+                changed += 1;
+            } else {
+                failure = Some(last_error("DIF_PROPERTYCHANGE"));
+            }
+            false
+        })?;
+        match failure {
+            Some(e) if changed == 0 => Err(e),
+            _ => Ok(changed),
+        }
+    }
+
     /// Un périphérique du pilote est enregistré (même absent).
     pub fn device_exists(&self) -> bool {
         let mut exists = false;

@@ -37,6 +37,11 @@ pub fn install() -> Result<String, String> {
     DRIVER.install(&dir.join("driver").join("vjoy.inf"))
 }
 
+/// Active ou désactive le périphérique vJoy (tous les vJoy disparaissent tant qu'il est désactivé).
+pub fn set_enabled(enable: bool) -> Result<usize, String> {
+    DRIVER.set_enabled(enable)
+}
+
 /// Retire les périphériques vJoy et supprime le pilote du magasin de pilotes.
 pub fn uninstall() -> Result<String, String> {
     DRIVER.uninstall()
