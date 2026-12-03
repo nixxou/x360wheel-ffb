@@ -36,4 +36,7 @@ $out = Join-Path $root 'build\winuhid'
 New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item (Join-Path $src 'WinUHid Driver\build\Release\x64\WinUHid Driver\*') $out -Force
 Copy-Item (Join-Path $src 'WinUHid\build\Release\x64\WinUHid.dll') $out -Force
+# Partie publique du certificat de test qui a signé le catalogue (utilisée par install-winuhid.ps1).
+$signer = (Get-AuthenticodeSignature (Join-Path $out 'winuhiddriver.cat')).SignerCertificate
+if ($signer) { Export-Certificate -Cert $signer -FilePath (Join-Path $out 'WDKTestCert.cer') | Out-Null }
 Get-ChildItem $out | Select-Object Name, Length

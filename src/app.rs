@@ -9,7 +9,7 @@ use eframe::egui::{self, Color32, RichText, Sense, Stroke, Vec2};
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 
 use crate::config::{ButtonLayout, Config, PedalMode, Settings};
-use crate::diagnostics::{self, Level, Overview, ReceiverState, Vjoy1State, VjoyState};
+use crate::diagnostics::{self, G920State, Level, Overview, ReceiverState, Vjoy1State, VjoyState};
 use crate::engine::{Engine, SlotView};
 use crate::i18n::{self, Language};
 use crate::journal;
@@ -66,7 +66,7 @@ fn player(n: usize) -> String {
 impl App {
     pub fn new(engine: Arc<Engine>, config: Config, load_error: Option<String>) -> App {
         let edit = config.active();
-        let overview = diagnostics::run(engine.receiver_open());
+        let overview = diagnostics::run(engine.receiver_open(), config.active().virtual_device);
         let mut app = App {
             engine,
             config,
@@ -99,7 +99,7 @@ impl App {
     }
 
     fn refresh(&mut self) {
-        self.overview = diagnostics::run(self.engine.receiver_open());
+        self.overview = diagnostics::run(self.engine.receiver_open(), self.edit.virtual_device);
         self.overview_at = Instant::now();
     }
 
@@ -252,7 +252,11 @@ impl App {
         egui::ScrollArea::vertical().show(ui, |ui| {
             // Résumé en une phrase.
             let (text, color) = if !ov.ready() {
-                let left = [ov.receiver == ReceiverState::Ready, ov.vjoy == VjoyState::Ready, ov.vjoy1 == Vjoy1State::Ready]
+                let steps = match ov.kind {
+                    crate::gamedev::Kind::Vjoy => vec![ov.receiver == ReceiverState::Ready, ov.vjoy == VjoyState::Ready, ov.vjoy1 == Vjoy1State::Ready],
+                    crate::gamedev::Kind::G920 => vec![ov.receiver == ReceiverState::Ready, ov.g920 == G920State::Ready],
+                };
+                let left = steps
                     .iter()
                     .filter(|ok| !**ok)
                     .count();
@@ -322,6 +326,9 @@ impl App {
                 }
             });
 
+            if ov.kind == crate::gamedev::Kind::G920 {
+                self.g920_step(ui, &ov, busy);
+            } else {
             // Étape 2 : vJoy.
             let (lvl, title) = match ov.vjoy {
                 VjoyState::Ready => (Level::Ok, tr!("vJoy (virtual wheel for games)", "vJoy (volant virtuel pour les jeux)")),
@@ -370,6 +377,7 @@ impl App {
                     self.pending = Some(Action::ConfigureVjoy1);
                 }
             });
+            }
 
             // Étape 4 : volant et pont.
             let lvl = if self.engine.is_running() && !wheels.is_empty() { Level::Ok } else { Level::Warning };
@@ -380,7 +388,8 @@ impl App {
             } else {
                 trf!("Connected: {}", "Connecté(s) : {}", wheels.iter().map(|&n| player(n)).collect::<Vec<_>>().join(", "))
             };
-            step_card(ui, 4, lvl, tr!("Wheel", "Volant"), &text, |ui| {
+            let n = if ov.kind == crate::gamedev::Kind::G920 { 3 } else { 4 };
+            step_card(ui, n, lvl, tr!("Wheel", "Volant"), &text, |ui| {
                 if !self.engine.is_running() {
                     if ui.add_enabled(self.overview.ready() && !busy, egui::Button::new(RichText::new(tr!("Start the bridge", "Démarrer le pont")).strong())).clicked() {
                         self.start_bridge();
@@ -417,6 +426,46 @@ impl App {
                     "If a game sees the wheel twice (vJoy plus another device), hide the other one with HidHide.",
                     "Si un jeu voit le volant en double (vJoy et un autre périphérique), cachez l'autre avec HidHide."
                 )).weak());
+            });
+        });
+    }
+
+    /// Étape 2 quand le G920 virtuel est choisi : pilote WinUHid et droits administrateur.
+    fn g920_step(&mut self, ui: &mut egui::Ui, ov: &Overview, busy: bool) {
+        let (lvl, title) = match ov.g920 {
+            G920State::Ready => (Level::Ok, tr!("Virtual G920 (WinUHid)", "G920 virtuel (WinUHid)")),
+            G920State::NeedsAdmin => (Level::Warning, tr!("Virtual G920: administrator rights needed", "G920 virtuel : droits administrateur nécessaires")),
+            G920State::NotInstalled => (Level::Error, tr!("Virtual G920: driver not installed", "G920 virtuel : pilote non installé")),
+            G920State::NotBuilt => (Level::Error, tr!("Virtual G920: driver not built", "G920 virtuel : pilote non compilé")),
+        };
+        step_card(ui, 2, lvl, title, &ov.g920_text, |ui| {
+            ui.label(RichText::new(tr!(
+                "Games see a Logitech G920 (046D:C262) with force feedback. Needs the WinUHid driver, Windows test signing during its installation, and the application running as administrator. To go back to vJoy: Settings → Device seen by games.",
+                "Les jeux voient un Logitech G920 (046D:C262) avec retour de force. Il faut le pilote WinUHid, le mode test de Windows pendant son installation, et l'application lancée en administrateur. Pour revenir à vJoy : Réglages → Périphérique vu par les jeux."
+            )).weak());
+            ui.horizontal(|ui| {
+                if ov.g920 == G920State::NotInstalled
+                    && ui.add_enabled(!busy, egui::Button::new(RichText::new(Action::InstallWinUhid.label()).strong())).clicked()
+                {
+                    self.pending = Some(Action::InstallWinUhid);
+                }
+                if ov.g920 == G920State::NeedsAdmin
+                    && ui.add_enabled(!busy, egui::Button::new(RichText::new(tr!("Restart as administrator", "Relancer en administrateur")).strong())).clicked()
+                {
+                    self.engine.stop();
+                    match crate::system::relaunch_elevated() {
+                        Ok(()) => std::process::exit(0),
+                        Err(e) => {
+                            self.flash(trf!("Restart refused: {e}", "Relance refusée : {e}"));
+                            self.start_bridge();
+                        }
+                    }
+                }
+                if matches!(ov.g920, G920State::Ready | G920State::NeedsAdmin)
+                    && ui.add_enabled(!busy, egui::Button::new(Action::UninstallWinUhid.label())).clicked()
+                {
+                    self.pending = Some(Action::UninstallWinUhid);
+                }
             });
         });
     }

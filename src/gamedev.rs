@@ -25,7 +25,7 @@ impl Kind {
     }
 
     pub fn available(self) -> bool {
-        self == Kind::Vjoy
+        true
     }
 }
 
@@ -75,18 +75,95 @@ impl GameDevice for VjoyDevice {
     }
 }
 
-/// Ouvre le périphérique de jeu du volant `slot` (0 à 3).
-pub fn open(kind: Kind, slot: usize) -> Result<Box<dyn GameDevice>, String> {
+/// G920 virtuel : périphérique WinUHid `046D:C262` avec retour de force PID.
+struct G920Device {
+    dev: crate::winuhid::Device,
+    slot: usize,
+    last: std::sync::Mutex<[u8; 12]>,
+}
+
+/// Révision matérielle annoncée (comme le projet SteeringWheelEmulator, une révision qui ne
+/// correspond à aucun G920 réel, pour que le filtre de G HUB ne s'attache pas au périphérique).
+const G920_VERSION: u16 = 0x9601;
+
+impl G920Device {
+    fn open(slot: usize, ffb: FfbSink) -> Result<G920Device, String> {
+        let mut pid = crate::pid::PidDevice::default();
+        let handler: crate::winuhid::Handler = Box::new(move |req| {
+            use crate::winuhid::{Reply, Request};
+            match req {
+                Request::Write(d) => {
+                    for p in pid.output(d) {
+                        ffb(p);
+                    }
+                    Reply::Ack(true)
+                }
+                Request::SetFeature(d) => Reply::Ack(pid.set_feature(d)),
+                Request::GetFeature(id) => match pid.get_feature(id) {
+                    Some(d) => Reply::Data(d),
+                    None => Reply::Ack(false),
+                },
+            }
+        });
+        let instance = format!("x360wheel-ffb-P{}", slot + 1);
+        let dev = crate::winuhid::Device::create(
+            &crate::winuhid::Config {
+                vendor_id: 0x046D,
+                product_id: 0xC262,
+                version: G920_VERSION,
+                descriptor: crate::pid::DESCRIPTOR,
+                instance_id: &instance,
+            },
+            handler,
+        )?;
+        Ok(G920Device { dev, slot, last: std::sync::Mutex::new([0; 12]) })
+    }
+
+    fn report(o: &Output) -> [u8; 12] {
+        let mut buttons = 0u16;
+        for (i, pressed) in o.buttons.iter().enumerate() {
+            if *pressed {
+                buttons |= 1 << i;
+            }
+        }
+        // Croix 8 directions de la HID : 0 haut, 2 droite, 4 bas, 6 gauche.
+        let hat = (o.pov >= 0).then_some((o.pov * 2) as u8);
+        let signed = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        let pedal = |v: f32| signed(v.clamp(0.0, 1.0) * 2.0 - 1.0);
+        crate::pid::input_report(buttons, hat, signed(o.steering), pedal(o.axis_y), pedal(o.axis_z), -32767)
+    }
+}
+
+impl GameDevice for G920Device {
+    fn description(&self) -> String {
+        trf!("mirrored to virtual G920 P{}", "recopié sur le G920 virtuel J{}", self.slot + 1)
+    }
+
+    fn send(&self, o: &Output) {
+        let r = Self::report(o);
+        let mut last = self.last.lock().unwrap();
+        if *last != r && self.dev.submit(&r) {
+            *last = r;
+        }
+    }
+
+    fn reset(&self) {
+        self.send(&Output { pov: -1, ..Default::default() });
+    }
+}
+
+/// Reçoit les paquets de retour de force envoyés par le jeu au périphérique.
+pub type FfbSink = std::sync::Arc<dyn Fn(vjoy::Ffb) + Send + Sync>;
+
+/// Ouvre le périphérique de jeu du volant `slot` (0 à 3). Pour vJoy, les effets arrivent par
+/// la fonction de rappel globale de vJoy ; pour le G920 virtuel, par `ffb`.
+pub fn open(kind: Kind, slot: usize, ffb: FfbSink) -> Result<Box<dyn GameDevice>, String> {
     match kind {
         Kind::Vjoy => {
             let rid = slot as u32 + 1;
             let dev = vjoy::get().and_then(|vj| vjoy::Device::acquire(vj, rid))?;
             Ok(Box::new(VjoyDevice(dev)))
         }
-        Kind::G920 => Err(tr!(
-            "the virtual G920 is not available yet: choose vJoy in the settings",
-            "le G920 virtuel n'est pas encore disponible : choisissez vJoy dans les réglages"
-        )
-        .to_string()),
+        Kind::G920 => Ok(Box::new(G920Device::open(slot, ffb)?)),
     }
 }

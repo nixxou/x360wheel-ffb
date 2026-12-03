@@ -8,12 +8,14 @@ mod engine;
 mod ffb;
 mod gamedev;
 mod journal;
+mod pid;
 mod i18n;
 mod protocol;
 mod receiver;
 mod setup;
 mod system;
 mod vjoy;
+mod winuhid;
 
 use eframe::egui;
 

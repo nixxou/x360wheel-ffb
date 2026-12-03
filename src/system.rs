@@ -120,6 +120,39 @@ pub fn verify_signature(path: &Path, signer: &str) -> Result<String, String> {
     Ok(subject.to_string())
 }
 
+/// Relance l'application avec les droits administrateur (sans attendre). L'appelant doit
+/// ensuite libérer le récepteur et quitter.
+pub fn relaunch_elevated() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let verb = wide("runas");
+    let file = wide(&exe.to_string_lossy());
+    // SAFETY: structure initialisée à zéro puis remplie ; les chaînes vivent jusqu'au retour.
+    unsafe {
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOASYNC;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.nShow = SW_SHOWNORMAL as i32;
+        if ShellExecuteExW(&mut info) == 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(if err.raw_os_error() == Some(1223) {
+                crate::tr!("administrator rights refused", "droits administrateur refusés").to_string()
+            } else {
+                err.to_string()
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Cherche un fichier du dépôt (scripts, binaires compilés) à côté de l'exécutable ou dans
+/// les dossiers parents (exécutable lancé depuis target\release).
+pub fn find_near_exe(relative: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors().skip(1).take(5).map(|d| d.join(relative)).find(|p| p.exists())
+}
+
 /// Lance un programme sans attendre (fenêtre normale).
 pub fn launch(path: &Path, args: &[&str]) -> Result<(), String> {
     Command::new(path).args(args).spawn().map(|_| ()).map_err(|e| e.to_string())

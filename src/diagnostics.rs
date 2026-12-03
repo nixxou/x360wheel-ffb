@@ -50,9 +50,23 @@ pub enum Vjoy1State {
     Ready,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum G920State {
+    /// WinUHid.dll absente (pas compilée : tools/build-winuhid.ps1).
+    NotBuilt,
+    /// Pilote WinUHid non installé.
+    NotInstalled,
+    /// Pilote installé, mais l'application n'a pas les droits administrateur.
+    NeedsAdmin,
+    Ready,
+}
+
 /// Résumé de l'installation, pour la page d'accueil.
 #[derive(Debug, Clone)]
 pub struct Overview {
+    pub kind: crate::gamedev::Kind,
+    pub g920: G920State,
+    pub g920_text: String,
     pub receiver: ReceiverState,
     pub receiver_text: String,
     pub vjoy: VjoyState,
@@ -64,7 +78,11 @@ pub struct Overview {
 
 impl Overview {
     pub fn ready(&self) -> bool {
-        self.receiver == ReceiverState::Ready && self.vjoy == VjoyState::Ready && self.vjoy1 == Vjoy1State::Ready
+        self.receiver == ReceiverState::Ready
+            && match self.kind {
+                crate::gamedev::Kind::Vjoy => self.vjoy == VjoyState::Ready && self.vjoy1 == Vjoy1State::Ready,
+                crate::gamedev::Kind::G920 => self.g920 == G920State::Ready,
+            }
     }
 }
 
@@ -101,8 +119,40 @@ pub fn vjoy1_problems(caps: &DeviceCaps) -> Vec<String> {
     p
 }
 
-/// `receiver_in_use` : le pont tient déjà le récepteur.
-pub fn run(receiver_in_use: bool) -> Overview {
+fn winuhid_installed() -> bool {
+    // Périphérique racine Root\WinUHid présent dans l'énumération des périphériques.
+    let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    let Ok(root) = hklm.open_subkey("SYSTEM\\CurrentControlSet\\Enum\\ROOT\\SYSTEM") else { return false };
+    root.enum_keys().flatten().any(|k| {
+        root.open_subkey(&k)
+            .and_then(|d| d.get_value::<Vec<String>, _>("HardwareID"))
+            .is_ok_and(|ids| ids.iter().any(|i| i.eq_ignore_ascii_case("Root\\WinUHid")))
+    })
+}
+
+fn g920_status() -> (G920State, String) {
+    if crate::winuhid::dll_candidates().iter().all(|p| !p.exists()) {
+        return (
+            G920State::NotBuilt,
+            tr!("WinUHid.dll not found: build it with tools/build-winuhid.ps1.", "WinUHid.dll introuvable : compilez-la avec tools/build-winuhid.ps1.").to_string(),
+        );
+    }
+    match crate::winuhid::driver_version() {
+        Ok(v) => (G920State::Ready, trf!("WinUHid driver ready (interface {v}).", "Pilote WinUHid prêt (interface {v}).")),
+        Err(_) if !winuhid_installed() => (G920State::NotInstalled, tr!("WinUHid driver not installed.", "Pilote WinUHid non installé.").to_string()),
+        Err(_) => (
+            G920State::NeedsAdmin,
+            tr!(
+                "WinUHid is installed, but only administrators can use it: restart the application as administrator.",
+                "WinUHid est installé, mais seuls les administrateurs peuvent l'utiliser : relancez l'application en administrateur."
+            )
+            .to_string(),
+        ),
+    }
+}
+
+/// `receiver_in_use` : le pont tient déjà le récepteur. `kind` : périphérique choisi.
+pub fn run(receiver_in_use: bool, kind: crate::gamedev::Kind) -> Overview {
     let mut details = Vec::new();
 
     // --- Récepteur ---
@@ -254,5 +304,17 @@ pub fn run(receiver_in_use: bool) -> Overview {
         "",
     ));
 
-    Overview { receiver, receiver_text, vjoy, vjoy_text, vjoy1, vjoy1_text, details }
+    let (g920, g920_text) = g920_status();
+    details.push(check(
+        match (kind, g920) {
+            (_, G920State::Ready) => Level::Ok,
+            (crate::gamedev::Kind::G920, _) => Level::Error,
+            _ => Level::Info,
+        },
+        tr!("Virtual G920 (WinUHid)", "G920 virtuel (WinUHid)"),
+        g920_text.clone(),
+        "",
+    ));
+
+    Overview { kind, g920, g920_text, receiver, receiver_text, vjoy, vjoy_text, vjoy1, vjoy1_text, details }
 }

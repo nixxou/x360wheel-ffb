@@ -29,6 +29,8 @@ pub enum Action {
     InstallVjoy,
     UninstallVjoy,
     ConfigureVjoy1,
+    InstallWinUhid,
+    UninstallWinUhid,
 }
 
 impl Action {
@@ -39,6 +41,8 @@ impl Action {
             Action::InstallVjoy => tr!("Install vJoy 2.2.2", "Installer vJoy 2.2.2"),
             Action::UninstallVjoy => tr!("Uninstall vJoy", "Désinstaller vJoy"),
             Action::ConfigureVjoy1 => tr!("Configure vJoy 1 automatically", "Configurer vJoy 1 automatiquement"),
+            Action::InstallWinUhid => tr!("Install the WinUHid driver", "Installer le pilote WinUHid"),
+            Action::UninstallWinUhid => tr!("Uninstall WinUHid", "Désinstaller WinUHid"),
         }
     }
 
@@ -68,12 +72,22 @@ impl Action {
                 "Recréer le périphérique vJoy 1 avec la direction, deux axes de pédales, 16 boutons, une croix et tous les effets de retour de force. Le pont s'arrête pendant la modification. Demande les droits administrateur."
             )
             .to_string(),
+            Action::InstallWinUhid => tr!(
+                "Install the WinUHid virtual device driver built from third_party/WinUHid: its test certificate is added to the machine's trusted authorities. Windows test signing must be on (otherwise nothing is changed). Requires administrator rights.",
+                "Installer le pilote de périphérique virtuel WinUHid compilé depuis third_party/WinUHid : son certificat de test est ajouté aux autorités de confiance de la machine. Le mode test de Windows doit être actif (sinon rien n'est modifié). Demande les droits administrateur."
+            )
+            .to_string(),
+            Action::UninstallWinUhid => tr!(
+                "Remove the WinUHid device, its driver and its test certificate. Test signing is not changed. Requires administrator rights.",
+                "Retirer le périphérique WinUHid, son pilote et son certificat de test. Le mode test n'est pas modifié. Demande les droits administrateur."
+            )
+            .to_string(),
         }
     }
 
     /// L'action a besoin que le pont soit arrêté (récepteur ou vJoy libérés).
     pub fn needs_bridge_stopped(self) -> bool {
-        !matches!(self, Action::InstallWinUsb | Action::InstallVjoy)
+        !matches!(self, Action::InstallWinUsb | Action::InstallVjoy | Action::InstallWinUhid)
     }
 
     pub fn run(self) -> Result<String, String> {
@@ -83,7 +97,23 @@ impl Action {
             Action::InstallVjoy => install_vjoy(),
             Action::UninstallVjoy => uninstall_vjoy(),
             Action::ConfigureVjoy1 => configure_vjoy1(),
+            Action::InstallWinUhid => winuhid_script("tools/install-winuhid.ps1"),
+            Action::UninstallWinUhid => winuhid_script("tools/uninstall-winuhid.ps1"),
         }
+    }
+}
+
+fn winuhid_script(relative: &str) -> Result<String, String> {
+    let script = system::find_near_exe(relative).ok_or_else(|| trf!("{relative} not found", "{relative} introuvable"))?;
+    let (code, out) = system::run_elevated_powershell(&format!("& '{}'\r\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}", script.display()))?;
+    match code {
+        0 => Ok(out.lines().filter(|l| !l.starts_with('*') && !l.trim().is_empty()).last().unwrap_or("ok").to_string()),
+        2 => Err(tr!(
+            "Windows test signing is off: nothing was changed. Turn it on (bcdedit /set testsigning on, Secure Boot off), restart, then try again.",
+            "Le mode test de Windows est inactif : rien n'a été modifié. Activez-le (bcdedit /set testsigning on, Secure Boot désactivé), redémarrez, puis réessayez."
+        )
+        .to_string()),
+        c => Err(trf!("failed (code {c}):\n{out}", "échec (code {c}) :\n{out}")),
     }
 }
 

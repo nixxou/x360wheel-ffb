@@ -67,6 +67,7 @@ pub struct SlotView {
 }
 
 pub struct Engine {
+    me: Weak<Engine>,
     settings: Mutex<Settings>,
     slots: [Mutex<SlotRt>; SLOTS],
     receiver: Mutex<Option<Arc<Receiver>>>,
@@ -81,7 +82,8 @@ static FFB_ROUTE: OnceLock<Mutex<Weak<Engine>>> = OnceLock::new();
 
 impl Engine {
     pub fn new(settings: Settings) -> Arc<Engine> {
-        Arc::new(Engine {
+        Arc::new_cyclic(|me| Engine {
+            me: me.clone(),
             settings: Mutex::new(settings),
             slots: Default::default(),
             receiver: Mutex::new(None),
@@ -108,9 +110,14 @@ impl Engine {
         if changed_device {
             // Autre périphérique de jeu : on ferme l'actuel, le nouveau s'ouvre au prochain rapport.
             for slot in &self.slots {
-                let mut s = slot.lock().unwrap();
-                s.device = None;
-                s.device_status.clear();
+                // Fermé hors du verrou : la fermeture attend le fil de rappel du périphérique,
+                // qui peut lui-même attendre ce verrou.
+                let old = {
+                    let mut s = slot.lock().unwrap();
+                    s.device_status.clear();
+                    s.device.take()
+                };
+                drop(old);
             }
         }
     }
@@ -191,8 +198,9 @@ impl Engine {
             if s.connected {
                 s.driver.shutdown(&mut out);
             }
-            *s = SlotRt::default();
+            let old = std::mem::take(&mut *s);
             drop(s);
+            drop(old); // fermeture du périphérique de jeu hors du verrou
             if let Some(rx) = &rx {
                 for p in &out {
                     let _ = rx.write(n, p);
@@ -284,7 +292,13 @@ impl Engine {
             if !s.device_status.is_empty() {
                 return; // déjà essayé
             }
-            match gamedev::open(cfg.virtual_device, slot) {
+            let me = self.me.clone();
+            let sink: gamedev::FfbSink = Arc::new(move |p| {
+                if let Some(engine) = me.upgrade() {
+                    engine.on_ffb(slot as u32 + 1, p);
+                }
+            });
+            match gamedev::open(cfg.virtual_device, slot, sink) {
                 Ok(d) => {
                     s.device_status = d.description();
                     journal::push(crate::trf!("P{}: {}", "J{} : {}", slot + 1, s.device_status));
