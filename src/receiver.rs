@@ -48,11 +48,11 @@ pub struct Receiver {
 
 impl Receiver {
     pub fn open(handler: Handler) -> Result<Receiver, String> {
-        let (dev_info, info) = find().ok_or_else(|| "récepteur introuvable".to_string())?;
+        let (dev_info, info) = find().ok_or_else(|| crate::tr!("receiver not found", "récepteur introuvable").to_string())?;
         let device = dev_info
             .open()
             .wait()
-            .map_err(|e| format!("ouverture du récepteur impossible ({e}) : pilote WinUSB installé ?"))?;
+            .map_err(|e| crate::trf!("cannot open the receiver ({e}): is the WinUSB driver installed?", "ouverture du récepteur impossible ({e}) : pilote WinUSB installé ?"))?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let mut writers = Vec::new();
@@ -94,7 +94,7 @@ impl Receiver {
             }
         }
         if interfaces.is_empty() {
-            return Err(format!("aucune interface du récepteur n'a pu être réservée : {unavailable:?}"));
+            return Err(crate::trf!("no receiver interface could be claimed: {unavailable:?}", "aucune interface du récepteur n'a pu être réservée : {unavailable:?}"));
         }
         Ok(Receiver {
             info,

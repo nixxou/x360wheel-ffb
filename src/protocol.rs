@@ -154,10 +154,10 @@ pub mod button {
         (GUIDE, "Guide"),
         (LS, "LS"),
         (RS, "RS"),
-        (UP, "Haut"),
-        (DOWN, "Bas"),
-        (LEFT, "Gauche"),
-        (RIGHT, "Droite"),
+        (UP, "▲"),
+        (DOWN, "▼"),
+        (LEFT, "◀"),
+        (RIGHT, "▶"),
     ];
 }
 

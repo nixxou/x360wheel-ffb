@@ -3,7 +3,7 @@
 
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use libloading::Library;
 
@@ -18,18 +18,19 @@ pub const STAT_BUSY: i32 = 2;
 pub const STAT_MISS: i32 = 3;
 
 /// Effets déclarés par vJoyConf (usages HID PID).
-pub const EFFECT_USAGES: [(u32, &str); 11] = [
-    (0x26, "constante"),
-    (0x27, "rampe"),
-    (0x30, "carré"),
-    (0x31, "sinus"),
-    (0x32, "triangle"),
-    (0x33, "dent de scie +"),
-    (0x34, "dent de scie -"),
-    (0x40, "ressort"),
-    (0x41, "amortisseur"),
-    (0x42, "inertie"),
-    (0x43, "friction"),
+/// (usage HID, type d'effet vJoy correspondant).
+pub const EFFECT_USAGES: [(u32, u32); 11] = [
+    (0x26, 1),
+    (0x27, 2),
+    (0x30, 3),
+    (0x31, 4),
+    (0x32, 5),
+    (0x33, 6),
+    (0x34, 7),
+    (0x40, 8),
+    (0x41, 9),
+    (0x42, 10),
+    (0x43, 11),
 ];
 
 pub fn dll_path() -> PathBuf {
@@ -58,7 +59,7 @@ macro_rules! api {
                     let $name = unsafe {
                         *lib.get::<unsafe extern "C" fn($($arg),*) -> $ret>(
                             concat!(stringify!($name), "\0").as_bytes())
-                            .map_err(|e| format!("fonction {} absente : {e}", stringify!($name)))?
+                            .map_err(|e| format!("{} {} : {e}", crate::tr!("missing function", "fonction absente"), stringify!($name)))?
                     };
                 )*
                 Ok(Api { _lib: lib, $($name,)* })
@@ -229,10 +230,24 @@ pub const ET_FRICTION: u32 = 11;
 pub fn is_periodic(kind: u32) -> bool {
     (3..=7).contains(&kind)
 }
-pub const EFFECT_NAMES: [&str; 13] = [
-    "aucun", "constante", "rampe", "carré", "sinus", "triangle", "dent de scie +",
-    "dent de scie -", "ressort", "amortisseur", "inertie", "friction", "personnalisé",
-];
+pub fn effect_name(kind: u32) -> &'static str {
+    match kind {
+        0 => crate::tr!("none", "aucun"),
+        1 => crate::tr!("constant", "constante"),
+        2 => crate::tr!("ramp", "rampe"),
+        3 => crate::tr!("square", "carré"),
+        4 => crate::tr!("sine", "sinus"),
+        5 => "triangle",
+        6 => crate::tr!("sawtooth up", "dent de scie +"),
+        7 => crate::tr!("sawtooth down", "dent de scie -"),
+        8 => crate::tr!("spring", "ressort"),
+        9 => crate::tr!("damper", "amortisseur"),
+        10 => crate::tr!("inertia", "inertie"),
+        11 => "friction",
+        12 => crate::tr!("custom", "personnalisé"),
+        _ => "?",
+    }
+}
 
 /// Composante X d'une direction d'effet, -1 à 1.
 fn direction_x(r: &EffReport) -> f32 {
@@ -251,11 +266,18 @@ pub struct VJoy {
     pub api: Api,
 }
 
-static VJOY: OnceLock<Result<Arc<VJoy>, String>> = OnceLock::new();
+static VJOY: Mutex<Option<Arc<VJoy>>> = Mutex::new(None);
 
-/// vJoy chargé une fois pour toute l'application.
+/// vJoy chargé une fois pour toute l'application ; un échec n'est pas mémorisé, pour que
+/// l'installation de vJoy pendant que l'application tourne soit prise en compte.
 pub fn get() -> Result<Arc<VJoy>, String> {
-    VJOY.get_or_init(|| Api::load().map(|api| Arc::new(VJoy { api }))).clone()
+    let mut guard = VJOY.lock().unwrap();
+    if let Some(v) = guard.as_ref() {
+        return Ok(v.clone());
+    }
+    let v = Arc::new(VJoy { api: Api::load()? });
+    *guard = Some(v.clone());
+    Ok(v)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -304,7 +326,7 @@ impl VJoy {
                 ffb: (a.IsDeviceFfb)(rid) != 0,
                 effects: EFFECT_USAGES
                     .iter()
-                    .map(|&(u, name)| (name, (a.IsDeviceFfbEffect)(rid, u) != 0))
+                    .map(|&(u, kind)| (effect_name(kind), (a.IsDeviceFfbEffect)(rid, u) != 0))
                     .collect(),
             }
         }
@@ -433,13 +455,13 @@ impl Device {
     pub fn acquire(vjoy: Arc<VJoy>, rid: u32) -> Result<Device, String> {
         let caps = vjoy.caps(rid);
         if !caps.exists {
-            return Err(format!("vJoy {rid} n'existe pas"));
+            return Err(crate::trf!("vJoy {rid} does not exist", "vJoy {rid} n'existe pas"));
         }
         if caps.status == STAT_BUSY {
-            return Err(format!("vJoy {rid} est utilisé par un autre programme (processus {})", caps.owner_pid));
+            return Err(crate::trf!("vJoy {rid} is used by another program (process {})", "vJoy {rid} est utilisé par un autre programme (processus {})", caps.owner_pid));
         }
         if unsafe { (vjoy.api.AcquireVJD)(rid) } == 0 {
-            return Err(format!("vJoy {rid} : acquisition refusée"));
+            return Err(crate::trf!("vJoy {rid}: acquisition refused", "vJoy {rid} : acquisition refusée"));
         }
         unsafe { (vjoy.api.ResetVJD)(rid) };
         Ok(Device { vjoy, rid, caps })

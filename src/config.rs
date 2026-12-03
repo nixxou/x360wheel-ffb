@@ -140,15 +140,22 @@ pub struct Config {
     pub profiles: BTreeMap<String, Settings>,
     /// Démarrer le pont dès l'ouverture de l'application.
     pub autostart: bool,
+    /// Langue de l'interface (anglais par défaut).
+    pub language: crate::i18n::Language,
 }
 
-pub const DEFAULT_PROFILE: &str = "Par défaut";
+pub const DEFAULT_PROFILE: &str = "Default";
 
 impl Default for Config {
     fn default() -> Self {
         let mut profiles = BTreeMap::new();
         profiles.insert(DEFAULT_PROFILE.to_string(), Settings::default());
-        Config { active_profile: DEFAULT_PROFILE.to_string(), profiles, autostart: true }
+        Config {
+            active_profile: DEFAULT_PROFILE.to_string(),
+            profiles,
+            autostart: true,
+            language: crate::i18n::Language::English,
+        }
     }
 }
 

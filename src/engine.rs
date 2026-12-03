@@ -108,15 +108,15 @@ impl Engine {
         let result = self.start_inner();
         *self.last_error.lock().unwrap() = result.as_ref().err().cloned();
         if let Err(e) = &result {
-            journal::push(format!("Démarrage impossible : {e}"));
+            journal::push(crate::trf!("Cannot start: {e}", "Démarrage impossible : {e}"));
         }
         result
     }
 
     fn start_inner(self: &Arc<Self>) -> Result<(), String> {
-        let vj = vjoy::get().map_err(|e| format!("vJoy indisponible : {e}"))?;
+        let vj = vjoy::get().map_err(|e| crate::trf!("vJoy unavailable: {e}", "vJoy indisponible : {e}"))?;
         if !vj.enabled() {
-            return Err("vJoy est désactivé".into());
+            return Err(crate::tr!("vJoy is disabled", "vJoy est désactivé").into());
         }
         // vJoy ne permet qu'une fonction de rappel : elle passe par une route vers le moteur actif.
         let route = FFB_ROUTE.get_or_init(|| {
@@ -138,13 +138,14 @@ impl Engine {
         });
         let rx = Arc::new(Receiver::open(handler)?);
         for (slot, err) in &rx.unavailable {
-            journal::push(format!("Emplacement {slot} indisponible : {err}"));
+            journal::push(crate::trf!("Slot {slot} unavailable: {err}", "Emplacement {slot} indisponible : {err}"));
         }
-        journal::push(format!(
+        journal::push(crate::trf!(
+            "Bridge started: receiver {:04x}:{:04x} ({})",
             "Pont démarré : récepteur {:04x}:{:04x} ({})",
             rx.info.vendor_id,
             rx.info.product_id,
-            rx.info.driver.as_deref().unwrap_or("pilote ?")
+            rx.info.driver.as_deref().unwrap_or("?")
         ));
         *self.receiver.lock().unwrap() = Some(rx);
 
@@ -186,7 +187,7 @@ impl Engine {
         }
         drop(rx);
         self.running.store(false, Ordering::SeqCst);
-        journal::push("Pont arrêté");
+        journal::push(crate::tr!("Bridge stopped", "Pont arrêté"));
     }
 
     fn write(&self, slot: usize, packets: &[Packet]) {
@@ -194,7 +195,7 @@ impl Engine {
         if let Some(rx) = rx {
             for p in packets {
                 if let Err(e) = rx.write(slot, p) {
-                    log::warn!("J{} : envoi impossible ({e})", slot + 1);
+                    log::warn!("{}", crate::trf!("P{}: cannot send ({e})", "J{} : envoi impossible ({e})", slot + 1));
                     break;
                 }
             }
@@ -220,13 +221,13 @@ impl Engine {
             if incoming.shows_presence() && !s.connected {
                 s.connected = true;
                 s.driver.reset_link();
-                journal::push(format!("J{} : volant connecté", slot + 1));
+                journal::push(crate::trf!("P{}: wheel connected", "J{} : volant connecté", slot + 1));
                 to_send.extend(self.send_led(slot, &mut s, now));
             }
             match incoming {
                 Incoming::Presence(false) => {
                     if s.connected {
-                        journal::push(format!("J{} : volant déconnecté", slot + 1));
+                        journal::push(crate::trf!("P{}: wheel disconnected", "J{} : volant déconnecté", slot + 1));
                     }
                     s.connected = false;
                     s.driver.reset_link();
@@ -245,7 +246,7 @@ impl Engine {
                 }
                 Incoming::Ack(status) => {
                     if protocol::ack_rejected(status) {
-                        journal::push(format!("J{} : commande refusée par le volant (statut {status:x})", slot + 1));
+                        journal::push(crate::trf!("P{}: command rejected by the wheel (status {status:x})", "J{} : commande refusée par le volant (statut {status:x})", slot + 1));
                     }
                     s.driver.on_ack(status);
                 }
@@ -272,12 +273,12 @@ impl Engine {
             let rid = slot as u32 + 1;
             match vjoy::get().and_then(|vj| vjoy::Device::acquire(vj, rid)) {
                 Ok(d) => {
-                    s.vjoy_status = format!("recopié sur vJoy {rid}");
-                    journal::push(format!("J{} : recopié sur vJoy {rid}", slot + 1));
+                    s.vjoy_status = crate::trf!("mirrored to vJoy {rid}", "recopié sur vJoy {rid}");
+                    journal::push(crate::trf!("P{}: mirrored to vJoy {rid}", "J{} : recopié sur vJoy {rid}", slot + 1));
                     s.vjoy = Some(d);
                 }
                 Err(e) => {
-                    journal::push(format!("J{} : pas de recopie ({e})", slot + 1));
+                    journal::push(crate::trf!("P{}: not mirrored ({e})", "J{} : pas de recopie ({e})", slot + 1));
                     s.vjoy_status = e;
                     return;
                 }
@@ -450,7 +451,7 @@ impl Engine {
                 Ffb::Op { index: TEST_INDEX, op: vjoy::EFF_START },
             ],
         );
-        journal::push(format!("Essai J{} : force {} {percent:.0} % pendant {secs:.1} s", slot + 1, if right { "droite" } else { "gauche" }));
+        journal::push(crate::trf!("Test P{}: force {} {percent:.0} % for {secs:.1} s", "Essai J{} : force {} {percent:.0} % pendant {secs:.1} s", slot + 1, if right { crate::tr!("right", "droite") } else { crate::tr!("left", "gauche") }));
     }
 
     /// Effet de condition (ressort, amortisseur, friction, inertie) d'intensité `percent`.
@@ -465,15 +466,15 @@ impl Engine {
                 Ffb::Op { index, op: vjoy::EFF_START },
             ],
         );
-        let name = vjoy::EFFECT_NAMES.get(kind as usize).copied().unwrap_or("?");
-        journal::push(format!("Essai J{} : {name} {percent:.0} % pendant {secs:.1} s", slot + 1));
+        let name = vjoy::effect_name(kind);
+        journal::push(crate::trf!("Test P{}: {name} {percent:.0} % for {secs:.1} s", "Essai J{} : {name} {percent:.0} % pendant {secs:.1} s", slot + 1));
     }
 
     /// Vibration directe des moteurs aigu et grave (0 à 1).
     pub fn test_rumble(&self, slot: usize, high: f32, low: f32, secs: f32) {
         let mut s = self.slots[slot].lock().unwrap();
         s.rumble_override = Some(((high, low), Instant::now() + Duration::from_secs_f32(secs)));
-        journal::push(format!("Essai J{} : vibration aigu {:.0} %, grave {:.0} %", slot + 1, high * 100.0, low * 100.0));
+        journal::push(crate::trf!("Test P{}: rumble high {:.0} %, low {:.0} %", "Essai J{} : vibration aigu {:.0} %, grave {:.0} %", slot + 1, high * 100.0, low * 100.0));
     }
 
     /// Choc : saut de force bref, avec impulsion de vibration si l'option est active.
@@ -485,6 +486,6 @@ impl Engine {
         let mut s = self.slots[slot].lock().unwrap();
         s.game.effects.retain(|&k, _| k < TEST_INDEX);
         s.rumble_override = None;
-        journal::push(format!("Essais J{} arrêtés", slot + 1));
+        journal::push(crate::trf!("Tests P{} stopped", "Essais J{} arrêtés", slot + 1));
     }
 }

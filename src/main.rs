@@ -7,16 +7,20 @@ mod diagnostics;
 mod engine;
 mod ffb;
 mod journal;
+mod i18n;
 mod protocol;
 mod receiver;
+mod setup;
+mod system;
 mod vjoy;
 
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
     journal::init();
-    journal::push(format!("Démarrage, version {}", env!("CARGO_PKG_VERSION")));
+    journal::push(format!("x360wheel-ffb {}", env!("CARGO_PKG_VERSION")));
     let (config, load_error) = config::Config::load();
+    i18n::set(config.language);
     let engine = engine::Engine::new(config.active());
     if config.autostart {
         // En cas d'échec, l'erreur est affichée et l'onglet Diagnostic explique quoi faire.
@@ -24,7 +28,7 @@ fn main() -> eframe::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Volant Xbox 360 — retour de force")
+            .with_title("Xbox 360 Wheel — Force Feedback")
             .with_inner_size([1100.0, 780.0])
             .with_min_inner_size([760.0, 520.0]),
         ..Default::default()

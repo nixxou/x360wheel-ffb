@@ -1,0 +1,184 @@
+//! Actions d'installation proposées par la page d'accueil. Elles s'exécutent dans un fil à
+//! part ; celles qui touchent au système demandent les droits administrateur à Windows.
+
+use std::path::PathBuf;
+
+use crate::system;
+use crate::{tr, trf};
+
+pub const ZADIG_URL: &str = "https://github.com/pbatard/libwdi/releases/download/v1.5.1/zadig-2.9.exe";
+pub const ZADIG_FILE: &str = "zadig-2.9.exe";
+pub const ZADIG_SIGNER: &str = "Akeo Consulting";
+pub const ZADIG_SIZE: &str = "5.1 MB";
+
+pub const VJOY_URL: &str =
+    "https://github.com/BrunnerInnovation/vJoy/releases/download/v2.2.2.0/vJoySetup_v2.2.2.0_Win10_Win11.exe";
+pub const VJOY_FILE: &str = "vJoySetup_v2.2.2.0_Win10_Win11.exe";
+pub const VJOY_SIGNER: &str = "Brunner Elektronik AG";
+pub const VJOY_SIZE: &str = "5.1 MB";
+/// Version attendue de la DLL et du pilote vJoy (2.2.2).
+pub const VJOY_VERSION: u16 = 0x222;
+
+/// Configuration de vJoy 1 : axes X Y Z, 16 boutons, 1 POV discret, tous les effets.
+pub const VJOY1_ARGS: &str = "1 -f -a x y z -b 16 -s 1 -e all";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    InstallWinUsb,
+    RestoreMicrosoftDriver,
+    InstallVjoy,
+    UninstallVjoy,
+    ConfigureVjoy1,
+}
+
+impl Action {
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::InstallWinUsb => tr!("Install the WinUSB driver (Zadig)", "Installer le pilote WinUSB (Zadig)"),
+            Action::RestoreMicrosoftDriver => tr!("Restore the Microsoft driver", "Revenir au pilote Microsoft"),
+            Action::InstallVjoy => tr!("Install vJoy 2.2.2", "Installer vJoy 2.2.2"),
+            Action::UninstallVjoy => tr!("Uninstall vJoy", "Désinstaller vJoy"),
+            Action::ConfigureVjoy1 => tr!("Configure vJoy 1 automatically", "Configurer vJoy 1 automatiquement"),
+        }
+    }
+
+    /// Texte de confirmation montré avant de lancer l'action.
+    pub fn confirmation(self) -> String {
+        match self {
+            Action::InstallWinUsb => trf!(
+                "Download Zadig 2.9 ({ZADIG_SIZE}) from github.com/pbatard/libwdi, check its signature and open it. Zadig asks for administrator rights; follow the steps shown here.",
+                "Télécharger Zadig 2.9 ({ZADIG_SIZE}) depuis github.com/pbatard/libwdi, vérifier sa signature et l'ouvrir. Zadig demande les droits administrateur ; suivez les étapes affichées ici."
+            ),
+            Action::RestoreMicrosoftDriver => tr!(
+                "Remove the WinUSB driver from the receiver so that Windows puts back its own driver. Xbox 360 wireless controllers will work again through XInput, but this application will no longer see the wheel. Requires administrator rights.",
+                "Retirer le pilote WinUSB du récepteur pour que Windows remette son propre pilote. Les manettes 360 sans fil remarcheront avec XInput, mais cette application ne verra plus le volant. Demande les droits administrateur."
+            )
+            .to_string(),
+            Action::InstallVjoy => trf!(
+                "Download the official vJoy 2.2.2 installer ({VJOY_SIZE}) from github.com/BrunnerInnovation/vJoy, check its signature and run it. Then come back and click « Configure vJoy 1 ».",
+                "Télécharger l'installateur officiel de vJoy 2.2.2 ({VJOY_SIZE}) depuis github.com/BrunnerInnovation/vJoy, vérifier sa signature et le lancer. Revenez ensuite cliquer sur « Configurer vJoy 1 »."
+            ),
+            Action::UninstallVjoy => tr!(
+                "Run the vJoy uninstaller. Games will no longer see the virtual wheel.",
+                "Lancer le désinstalleur de vJoy. Les jeux ne verront plus le volant virtuel."
+            )
+            .to_string(),
+            Action::ConfigureVjoy1 => tr!(
+                "Recreate vJoy device 1 with steering, two pedal axes, 16 buttons, a D-pad and every force feedback effect. The bridge stops during the change. Requires administrator rights.",
+                "Recréer le périphérique vJoy 1 avec la direction, deux axes de pédales, 16 boutons, une croix et tous les effets de retour de force. Le pont s'arrête pendant la modification. Demande les droits administrateur."
+            )
+            .to_string(),
+        }
+    }
+
+    /// L'action a besoin que le pont soit arrêté (récepteur ou vJoy libérés).
+    pub fn needs_bridge_stopped(self) -> bool {
+        !matches!(self, Action::InstallWinUsb | Action::InstallVjoy)
+    }
+
+    pub fn run(self) -> Result<String, String> {
+        match self {
+            Action::InstallWinUsb => install_winusb(),
+            Action::RestoreMicrosoftDriver => restore_microsoft_driver(),
+            Action::InstallVjoy => install_vjoy(),
+            Action::UninstallVjoy => uninstall_vjoy(),
+            Action::ConfigureVjoy1 => configure_vjoy1(),
+        }
+    }
+}
+
+fn fetch(url: &str, file: &str, signer: &str) -> Result<PathBuf, String> {
+    let path = system::work_dir()?.join(file);
+    if !path.exists() || system::verify_signature(&path, signer).is_err() {
+        system::download(url, file).map_err(|e| trf!("download failed: {e}", "téléchargement impossible : {e}"))?;
+    }
+    system::verify_signature(&path, signer).map_err(|e| {
+        let _ = std::fs::remove_file(&path);
+        trf!("{file}: {e} — file deleted", "{file} : {e} — fichier supprimé")
+    })?;
+    Ok(path)
+}
+
+fn install_winusb() -> Result<String, String> {
+    let zadig = fetch(ZADIG_URL, ZADIG_FILE, ZADIG_SIGNER)?;
+    // Réglages lus par Zadig au démarrage : lister tous les périphériques, WinUSB par défaut.
+    let ini = "[general]\r\nadvanced_mode = false\r\nexit_on_success = true\r\n\r\n[device]\r\nlist_all = true\r\ninclude_hubs = false\r\ntrim_whitespaces = true\r\n\r\n[driver]\r\ndefault_driver = 0\r\n";
+    std::fs::write(zadig.with_file_name("zadig.ini"), ini).map_err(|e| e.to_string())?;
+    system::launch(&zadig, &[])?;
+    Ok(tr!(
+        "Zadig is open. Follow the steps below, then click « Check again ».",
+        "Zadig est ouvert. Suivez les étapes ci-dessous, puis cliquez sur « Vérifier à nouveau »."
+    )
+    .to_string())
+}
+
+fn restore_microsoft_driver() -> Result<String, String> {
+    let script = r#"
+$dev = Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match '^USB\\VID_045E&PID_(0719|0291|02A9)\\' } | Select-Object -First 1
+if (-not $dev) { throw 'receiver not found / récepteur introuvable' }
+Write-Output "device: $($dev.InstanceId) $($dev.FriendlyName)"
+$inf = (Get-PnpDeviceProperty -InstanceId $dev.InstanceId -KeyName DEVPKEY_Device_DriverInfPath).Data
+Write-Output "driver: $inf"
+if ($inf -like 'oem*.inf') {
+    pnputil.exe /delete-driver $inf /uninstall /force
+} else {
+    pnputil.exe /remove-device "$($dev.InstanceId)"
+}
+pnputil.exe /scan-devices
+"#;
+    let (code, out) = system::run_elevated_powershell(script)?;
+    if code != 0 {
+        return Err(trf!("failed (code {code}):\n{out}", "échec (code {code}) :\n{out}"));
+    }
+    Ok(tr!(
+        "Microsoft driver restored. Unplug and plug the receiver back in if Windows does not pick it up.",
+        "Pilote Microsoft rétabli. Débranchez et rebranchez le récepteur si Windows ne le reprend pas."
+    )
+    .to_string())
+}
+
+fn install_vjoy() -> Result<String, String> {
+    let setup = fetch(VJOY_URL, VJOY_FILE, VJOY_SIGNER)?;
+    let code = system::run_elevated(&setup, "", true)?;
+    if code != 0 {
+        return Err(trf!("the installer ended with code {code}", "l'installateur s'est terminé avec le code {code}"));
+    }
+    Ok(tr!(
+        "vJoy installed. If Windows asks for a restart, restart before configuring vJoy 1.",
+        "vJoy installé. Si Windows demande de redémarrer, redémarrez avant de configurer vJoy 1."
+    )
+    .to_string())
+}
+
+fn uninstall_vjoy() -> Result<String, String> {
+    let base = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| "C:\\Program Files".into());
+    let uninstaller = base.join("vJoy").join("unins000.exe");
+    if !uninstaller.exists() {
+        return Err(trf!("uninstaller not found: {}", "désinstalleur introuvable : {}", uninstaller.display()));
+    }
+    let code = system::run_elevated(&uninstaller, "", true)?;
+    if code != 0 {
+        return Err(trf!("the uninstaller ended with code {code}", "le désinstalleur s'est terminé avec le code {code}"));
+    }
+    Ok(tr!("vJoy uninstalled.", "vJoy désinstallé.").to_string())
+}
+
+fn configure_vjoy1() -> Result<String, String> {
+    let exe = crate::vjoy::dll_path().with_file_name("vJoyConfig.exe");
+    if !exe.exists() {
+        return Err(trf!("{} not found: install vJoy first", "{} introuvable : installez d'abord vJoy", exe.display()));
+    }
+    // Une seule demande de droits pour activer vJoy et créer le périphérique 1.
+    let script = format!("& '{0}' enable on\r\n& '{0}' {VJOY1_ARGS}\r\n& '{0}' -t 1", exe.display());
+    let (code, _log) = system::run_elevated_powershell(&script)?;
+    // Le code de sortie de vJoyConfig n'est pas documenté : on vérifie le résultat.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let ok = crate::vjoy::get().map(|vj| crate::diagnostics::vjoy1_problems(&vj.caps(1)).is_empty()).unwrap_or(false);
+    if !ok {
+        return Err(trf!(
+            "vJoy 1 is still not configured as expected (vJoyConfig code {code})",
+            "vJoy 1 n'a toujours pas la configuration attendue (code de vJoyConfig {code})"
+        ));
+    }
+    Ok(tr!("vJoy 1 configured.", "vJoy 1 configuré.").to_string())
+}

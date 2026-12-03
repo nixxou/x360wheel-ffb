@@ -1,7 +1,9 @@
-//! Vérification des pilotes et de la configuration nécessaires.
+//! Vérification des pilotes : résumé pour la page d'accueil et liste détaillée.
 
 use crate::receiver;
-use crate::vjoy;
+use crate::setup::VJOY_VERSION;
+use crate::vjoy::{self, DeviceCaps};
+use crate::{tr, trf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -16,7 +18,6 @@ pub struct Check {
     pub level: Level,
     pub title: String,
     pub detail: String,
-    /// Que faire si ça ne va pas.
     pub hint: String,
 }
 
@@ -24,157 +25,234 @@ fn check(level: Level, title: &str, detail: impl Into<String>, hint: &str) -> Ch
     Check { level, title: title.to_string(), detail: detail.into(), hint: hint.to_string() }
 }
 
-fn service_installed(name: &str) -> Option<String> {
-    let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
-    let key = hklm.open_subkey(format!("SYSTEM\\CurrentControlSet\\Services\\{name}")).ok()?;
-    let path: String = key.get_value("ImagePath").unwrap_or_default();
-    Some(path)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiverState {
+    Missing,
+    WrongDriver,
+    Ready,
 }
 
-/// `receiver_in_use` : le pont tient déjà le récepteur (on ne le rouvre pas).
-pub fn run(receiver_in_use: bool) -> Vec<Check> {
-    let mut checks = Vec::new();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VjoyState {
+    NotInstalled,
+    Disabled,
+    /// Installé mais pas la version 2.2.2 (ou DLL et pilote différents).
+    WrongVersion,
+    Ready,
+}
 
-    // --- Récepteur ---
-    match receiver::find() {
-        None => checks.push(check(
-            Level::Error,
-            "Récepteur sans fil",
-            "aucun récepteur Xbox 360 (045e:0719, 0291 ou 02a9) trouvé",
-            "Branchez le récepteur. S'il est branché, son pilote n'est peut-être pas lisible : réinstallez WinUSB avec Zadig.",
-        )),
-        Some((_, info)) => {
-            let ids = format!("{:04x}:{:04x}", info.vendor_id, info.product_id);
-            match info.driver.as_deref() {
-                Some(d) if d.eq_ignore_ascii_case("winusb") => checks.push(check(
-                    Level::Ok,
-                    "Récepteur sans fil",
-                    format!("{ids}, pilote WinUSB"),
-                    "",
-                )),
-                other => checks.push(check(
-                    Level::Error,
-                    "Récepteur sans fil",
-                    format!("{ids}, pilote {}", other.unwrap_or("inconnu")),
-                    "Installez WinUSB sur le récepteur avec Zadig (Options > List All Devices). \
-                     Les manettes 360 sans fil ne passeront alors plus par XInput.",
-                )),
-            }
-            if receiver_in_use {
-                checks.push(check(Level::Ok, "Accès au récepteur", "ouvert par le pont", ""));
-            }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vjoy1State {
+    Unknown,
+    Missing,
+    Misconfigured,
+    Busy,
+    Ready,
+}
+
+/// Résumé de l'installation, pour la page d'accueil.
+#[derive(Debug, Clone)]
+pub struct Overview {
+    pub receiver: ReceiverState,
+    pub receiver_text: String,
+    pub vjoy: VjoyState,
+    pub vjoy_text: String,
+    pub vjoy1: Vjoy1State,
+    pub vjoy1_text: String,
+    pub details: Vec<Check>,
+}
+
+impl Overview {
+    pub fn ready(&self) -> bool {
+        self.receiver == ReceiverState::Ready && self.vjoy == VjoyState::Ready && self.vjoy1 == Vjoy1State::Ready
+    }
+}
+
+fn service_installed(name: &str) -> bool {
+    let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    hklm.open_subkey(format!("SYSTEM\\CurrentControlSet\\Services\\{name}")).is_ok()
+}
+
+/// Écarts entre vJoy 1 et la configuration attendue (vide si tout va bien).
+pub fn vjoy1_problems(caps: &DeviceCaps) -> Vec<String> {
+    let mut p = Vec::new();
+    if !caps.exists {
+        p.push(tr!("device does not exist", "le périphérique n'existe pas").to_string());
+        return p;
+    }
+    let missing: Vec<&str> = ["X", "Y", "Z"].iter().zip(caps.axes.iter()).filter(|(_, ok)| !**ok).map(|(n, _)| *n).collect();
+    if !missing.is_empty() {
+        p.push(trf!("missing axes: {}", "axes manquants : {}", missing.join(", ")));
+    }
+    if caps.buttons < 11 {
+        p.push(trf!("{} buttons (11 needed)", "{} boutons (11 nécessaires)", caps.buttons));
+    }
+    if caps.disc_povs < 1 {
+        p.push(tr!("no 4-direction POV for the D-pad", "pas de POV 4 directions pour la croix").to_string());
+    }
+    if !caps.ffb {
+        p.push(tr!("force feedback disabled", "retour de force désactivé").to_string());
+    } else {
+        let missing: Vec<&str> = caps.effects.iter().filter(|(_, ok)| !ok).map(|(n, _)| *n).collect();
+        if !missing.is_empty() {
+            p.push(trf!("effects not declared: {}", "effets non déclarés : {}", missing.join(", ")));
         }
     }
+    p
+}
 
-    // --- vJoy ---
-    let vj = match vjoy::get() {
-        Ok(v) => {
-            checks.push(check(Level::Ok, "vJoy installé", vjoy::dll_path().display().to_string(), ""));
-            Some(v)
-        }
-        Err(e) => {
-            checks.push(check(
+/// `receiver_in_use` : le pont tient déjà le récepteur.
+pub fn run(receiver_in_use: bool) -> Overview {
+    let mut details = Vec::new();
+
+    // --- Récepteur ---
+    let (receiver, receiver_text) = match receiver::find() {
+        None => {
+            details.push(check(
                 Level::Error,
-                "vJoy installé",
-                e,
-                "Installez vJoy 2.2.2.0 (BrunnerInnovation, version signée) : \
-                 github.com/BrunnerInnovation/vJoy/releases",
+                tr!("Wireless receiver", "Récepteur sans fil"),
+                tr!("no Xbox 360 wireless receiver found", "aucun récepteur Xbox 360 sans fil trouvé"),
+                tr!(
+                    "Plug in the receiver. If it is plugged in, its driver may hide it: install WinUSB.",
+                    "Branchez le récepteur. S'il est branché, son pilote le cache peut-être : installez WinUSB."
+                ),
             ));
-            None
+            (ReceiverState::Missing, tr!("Not found. Plug in the wireless receiver.", "Introuvable. Branchez le récepteur sans fil.").to_string())
+        }
+        Some((_, info)) => {
+            let ids = format!("{:04x}:{:04x}", info.vendor_id, info.product_id);
+            let driver = info.driver.clone().unwrap_or_else(|| tr!("unknown", "inconnu").to_string());
+            if driver.eq_ignore_ascii_case("winusb") {
+                details.push(check(Level::Ok, tr!("Wireless receiver", "Récepteur sans fil"), trf!("{ids}, WinUSB driver", "{ids}, pilote WinUSB"), ""));
+                if receiver_in_use {
+                    details.push(check(Level::Ok, tr!("Receiver access", "Accès au récepteur"), tr!("opened by the bridge", "ouvert par le pont"), ""));
+                }
+                (ReceiverState::Ready, trf!("Found ({ids}) with the WinUSB driver.", "Trouvé ({ids}) avec le pilote WinUSB."))
+            } else {
+                details.push(check(
+                    Level::Error,
+                    tr!("Wireless receiver", "Récepteur sans fil"),
+                    trf!("{ids}, driver {driver}", "{ids}, pilote {driver}"),
+                    tr!(
+                        "The receiver needs the WinUSB driver. Xbox 360 wireless controllers will then no longer use XInput.",
+                        "Le récepteur a besoin du pilote WinUSB. Les manettes 360 sans fil ne passeront alors plus par XInput."
+                    ),
+                ));
+                (
+                    ReceiverState::WrongDriver,
+                    trf!("Found ({ids}), but with the « {driver} » driver: WinUSB is needed.", "Trouvé ({ids}), mais avec le pilote « {driver} » : il faut WinUSB."),
+                )
+            }
         }
     };
-    if let Some(vj) = vj {
-        if vj.enabled() {
-            checks.push(check(Level::Ok, "vJoy activé", "", ""));
-        } else {
-            checks.push(check(Level::Error, "vJoy activé", "vJoy est désactivé", "Cochez « Enable vJoy » dans Configure vJoy."));
-        }
-        let (ok, dll, drv) = vj.driver_match();
-        checks.push(if ok {
-            check(Level::Ok, "Versions DLL / pilote vJoy", format!("{dll:x} / {drv:x}"), "")
-        } else {
-            check(
-                Level::Error,
-                "Versions DLL / pilote vJoy",
-                format!("DLL {dll:x}, pilote {drv:x} : différentes"),
-                "Réinstallez vJoy pour que la DLL et le pilote viennent de la même version.",
-            )
-        });
-        if !vj.ffb_capable() {
-            checks.push(check(Level::Error, "Retour de force vJoy", "le pilote vJoy ne gère pas le retour de force", "Installez vJoy 2.2.x."));
-        }
 
-        let caps = vj.caps(1);
-        if !caps.exists {
-            checks.push(check(
+    // --- vJoy ---
+    let mut vjoy1 = Vjoy1State::Unknown;
+    let mut vjoy1_text = tr!("Install vJoy first.", "Installez d'abord vJoy.").to_string();
+    let (vjoy, vjoy_text) = match vjoy::get() {
+        Err(e) => {
+            details.push(check(
                 Level::Error,
-                "Périphérique vJoy 1",
-                "absent",
-                "Dans Configure vJoy, créez le périphérique 1 avec les axes X, Y, Z, 16 boutons, 1 POV « 4 Directions » et tous les effets.",
+                tr!("vJoy installed", "vJoy installé"),
+                e,
+                tr!("Install vJoy 2.2.2 (BrunnerInnovation, signed).", "Installez vJoy 2.2.2 (BrunnerInnovation, signé)."),
             ));
-        } else {
-            let missing: Vec<&str> = ["X", "Y", "Z"]
-                .iter()
-                .zip(caps.axes.iter())
-                .filter(|(_, ok)| !**ok)
-                .map(|(n, _)| *n)
-                .collect();
-            checks.push(if missing.is_empty() {
-                check(Level::Ok, "vJoy 1 : axes", "X (volant), Y, Z (pédales)", "")
+            (VjoyState::NotInstalled, tr!("Not installed.", "Non installé.").to_string())
+        }
+        Ok(vj) => {
+            details.push(check(Level::Ok, tr!("vJoy installed", "vJoy installé"), vjoy::dll_path().display().to_string(), ""));
+            let (same, dll, drv) = vj.driver_match();
+            let enabled = vj.enabled();
+            let state = if !enabled {
+                details.push(check(
+                    Level::Error,
+                    tr!("vJoy enabled", "vJoy activé"),
+                    tr!("vJoy is disabled", "vJoy est désactivé"),
+                    tr!("Configure vJoy 1 automatically, or tick « Enable vJoy » in Configure vJoy.", "Configurez vJoy 1 automatiquement, ou cochez « Enable vJoy » dans Configure vJoy."),
+                ));
+                VjoyState::Disabled
+            } else if !same || drv != VJOY_VERSION {
+                details.push(check(
+                    Level::Warning,
+                    tr!("vJoy version", "Version de vJoy"),
+                    trf!("DLL {dll:x}, driver {drv:x} (expected 222)", "DLL {dll:x}, pilote {drv:x} (222 attendu)"),
+                    tr!("Uninstall vJoy, then install vJoy 2.2.2.", "Désinstallez vJoy, puis installez vJoy 2.2.2."),
+                ));
+                VjoyState::WrongVersion
             } else {
-                check(Level::Error, "vJoy 1 : axes", format!("manquants : {}", missing.join(", ")), "Cochez X, Y et Z dans Configure vJoy.")
-            });
-            checks.push(if caps.buttons >= 11 {
-                check(Level::Ok, "vJoy 1 : boutons", format!("{}", caps.buttons), "")
+                details.push(check(Level::Ok, tr!("vJoy version", "Version de vJoy"), "2.2.2", ""));
+                VjoyState::Ready
+            };
+            if !vj.ffb_capable() {
+                details.push(check(Level::Error, tr!("vJoy force feedback", "Retour de force vJoy"), tr!("not supported by this driver", "non géré par ce pilote"), ""));
+            }
+
+            let caps = vj.caps(1);
+            let problems = vjoy1_problems(&caps);
+            let busy_elsewhere = caps.status == vjoy::STAT_BUSY && caps.owner_pid as u32 != std::process::id();
+            (vjoy1, vjoy1_text) = if !caps.exists {
+                (Vjoy1State::Missing, tr!("Device 1 does not exist yet.", "Le périphérique 1 n'existe pas encore.").to_string())
+            } else if !problems.is_empty() {
+                (Vjoy1State::Misconfigured, problems.join(" ; "))
+            } else if busy_elsewhere {
+                (Vjoy1State::Busy, trf!("Used by another program (process {}).", "Utilisé par un autre programme (processus {}).", caps.owner_pid))
             } else {
-                check(Level::Warning, "vJoy 1 : boutons", format!("{} (11 nécessaires)", caps.buttons), "Mettez au moins 11 boutons (16 conseillés).")
+                (Vjoy1State::Ready, tr!("Steering, pedals, 16 buttons, D-pad, all effects.", "Direction, pédales, 16 boutons, croix, tous les effets.").to_string())
+            };
+            details.push(match vjoy1 {
+                Vjoy1State::Ready => check(Level::Ok, tr!("vJoy device 1", "Périphérique vJoy 1"), vjoy1_text.clone(), ""),
+                Vjoy1State::Busy => check(
+                    Level::Error,
+                    tr!("vJoy device 1", "Périphérique vJoy 1"),
+                    vjoy1_text.clone(),
+                    tr!("Close the other program that feeds vJoy (old Python bridge, feeder…).", "Fermez l'autre programme qui alimente vJoy (ancien pont Python, feeder…)."),
+                ),
+                _ => check(
+                    Level::Error,
+                    tr!("vJoy device 1", "Périphérique vJoy 1"),
+                    vjoy1_text.clone(),
+                    tr!("Use « Configure vJoy 1 automatically ».", "Utilisez « Configurer vJoy 1 automatiquement »."),
+                ),
             });
-            checks.push(if caps.disc_povs >= 1 {
-                check(Level::Ok, "vJoy 1 : croix directionnelle", "POV discret", "")
-            } else {
-                check(Level::Warning, "vJoy 1 : croix directionnelle", "aucun POV discret", "Choisissez 1 POV en mode « 4 Directions ».")
-            });
-            let missing: Vec<&str> = caps.effects.iter().filter(|(_, ok)| !ok).map(|(n, _)| *n).collect();
-            checks.push(if !caps.ffb {
-                check(Level::Error, "vJoy 1 : effets", "retour de force désactivé", "Cochez « Enable Effects » et tous les effets.")
-            } else if missing.is_empty() {
-                check(Level::Ok, "vJoy 1 : effets", "tous déclarés", "")
-            } else {
-                let level = if missing.contains(&"constante") { Level::Error } else { Level::Warning };
-                check(level, "vJoy 1 : effets", format!("non déclarés : {}", missing.join(", ")), "Cochez tous les effets dans Configure vJoy.")
-            });
-            if caps.status == vjoy::STAT_BUSY {
-                let mine = caps.owner_pid as u32 == std::process::id();
-                if !mine {
-                    checks.push(check(
-                        Level::Error,
-                        "vJoy 1 : disponibilité",
-                        format!("utilisé par un autre programme (processus {})", caps.owner_pid),
-                        "Fermez l'autre programme qui alimente vJoy (ancien pont Python, feeder…).",
+            for rid in 2..=4u32 {
+                if vj.caps(rid).exists {
+                    details.push(check(
+                        Level::Info,
+                        &trf!("vJoy device {rid}", "Périphérique vJoy {rid}"),
+                        trf!("present: wheel P{rid} possible", "présent : volant J{rid} possible"),
+                        "",
                     ));
                 }
             }
+            let text = match state {
+                VjoyState::Ready => tr!("Version 2.2.2 installed and enabled.", "Version 2.2.2 installée et activée.").to_string(),
+                VjoyState::Disabled => tr!("Installed but disabled.", "Installé mais désactivé.").to_string(),
+                VjoyState::WrongVersion => trf!("Installed, version {drv:x} instead of 222.", "Installé, version {drv:x} au lieu de 222."),
+                VjoyState::NotInstalled => unreachable!(),
+            };
+            (state, text)
         }
-        for rid in 2..=4u32 {
-            if vj.caps(rid).exists {
-                checks.push(check(Level::Info, &format!("Périphérique vJoy {rid}"), format!("présent : volant J{rid} possible"), ""));
-            }
-        }
-    }
+    };
 
     // --- Pilotes complémentaires ---
-    checks.push(match service_installed("HidHide") {
-        Some(_) => check(Level::Ok, "HidHide", "installé : peut cacher des périphériques aux jeux", ""),
-        None => check(
+    let hidhide = service_installed("HidHide");
+    let vigem = service_installed("ViGEmBus");
+    details.push(if hidhide {
+        check(Level::Ok, "HidHide", tr!("installed: can hide devices from games", "installé : peut cacher des périphériques aux jeux"), "")
+    } else {
+        check(
             Level::Info,
             "HidHide",
-            "absent (facultatif)",
-            "Utile si un jeu voit des contrôleurs en double : github.com/nefarius/HidHide",
-        ),
+            tr!("not installed (optional)", "absent (facultatif)"),
+            tr!("Useful if a game sees duplicate controllers: github.com/nefarius/HidHide", "Utile si un jeu voit des contrôleurs en double : github.com/nefarius/HidHide"),
+        )
     });
-    checks.push(match service_installed("ViGEmBus") {
-        Some(_) => check(Level::Info, "ViGEmBus", "installé (prévu pour la vibration XInput)", ""),
-        None => check(Level::Info, "ViGEmBus", "absent (facultatif)", ""),
-    });
-    checks
+    details.push(check(
+        Level::Info,
+        "ViGEmBus",
+        if vigem { tr!("installed", "installé") } else { tr!("not installed (optional)", "absent (facultatif)") },
+        "",
+    ));
+
+    Overview { receiver, receiver_text, vjoy, vjoy_text, vjoy1, vjoy1_text, details }
 }

@@ -21,11 +21,11 @@ const STOP_AFTER_ZERO: Duration = Duration::from_millis(500);
 
 /// Index des effets sur le volant.
 const IDX_CONSTANT: u8 = 1;
-const CONDITION_TYPES: [(u32, u8, &str); 4] = [
-    (vjoy::ET_SPRING, protocol::TYPE_SPRING, "ressort"),
-    (vjoy::ET_DAMPER, protocol::TYPE_DAMPER, "amortisseur"),
-    (vjoy::ET_FRICTION, protocol::TYPE_FRICTION, "friction"),
-    (vjoy::ET_INERTIA, protocol::TYPE_INERTIA, "inertie"),
+const CONDITION_TYPES: [(u32, u8); 4] = [
+    (vjoy::ET_SPRING, protocol::TYPE_SPRING),
+    (vjoy::ET_DAMPER, protocol::TYPE_DAMPER),
+    (vjoy::ET_FRICTION, protocol::TYPE_FRICTION),
+    (vjoy::ET_INERTIA, protocol::TYPE_INERTIA),
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -59,7 +59,7 @@ impl GameEffect {
     }
 
     pub fn name(&self) -> &'static str {
-        vjoy::EFFECT_NAMES.get(self.kind as usize).copied().unwrap_or("?")
+        vjoy::effect_name(self.kind)
     }
 
     /// Force actuelle d'une constante ou d'une rampe, -1 à 1, direction comprise.
@@ -109,17 +109,17 @@ impl GameFfb {
     pub fn handle(&mut self, p: Ffb, now: Instant) {
         self.last_packet = Some(now);
         let label = match p {
-            Ffb::Effect { .. } => "définition d'effet",
-            Ffb::Constant { .. } => "force constante",
-            Ffb::Ramp { .. } => "rampe",
+            Ffb::Effect { .. } => crate::tr!("effect definition", "définition d'effet"),
+            Ffb::Constant { .. } => crate::tr!("constant force", "force constante"),
+            Ffb::Ramp { .. } => crate::tr!("ramp", "rampe"),
             Ffb::Condition { .. } => "condition",
-            Ffb::Period { .. } => "périodique",
-            Ffb::Envelope { .. } => "enveloppe",
-            Ffb::Op { .. } => "démarrer/arrêter",
-            Ffb::Control(_) => "commande globale",
-            Ffb::Gain(_) => "gain global",
-            Ffb::Free(_) => "libération",
-            Ffb::Other(_) => "autre",
+            Ffb::Period { .. } => crate::tr!("periodic", "périodique"),
+            Ffb::Envelope { .. } => crate::tr!("envelope", "enveloppe"),
+            Ffb::Op { .. } => crate::tr!("start/stop", "démarrer/arrêter"),
+            Ffb::Control(_) => crate::tr!("device control", "commande globale"),
+            Ffb::Gain(_) => crate::tr!("device gain", "gain global"),
+            Ffb::Free(_) => crate::tr!("free", "libération"),
+            Ffb::Other(_) => crate::tr!("other", "autre"),
         };
         *self.counts.entry(label).or_default() += 1;
 
@@ -234,7 +234,7 @@ impl GameFfb {
         t.force = t.force.clamp(-1.0, 1.0);
 
         if s.conditions_enabled {
-            for (slot, &(kind, _, _)) in CONDITION_TYPES.iter().enumerate() {
+            for (slot, &(kind, _)) in CONDITION_TYPES.iter().enumerate() {
                 let type_gain = match kind {
                     vjoy::ET_SPRING => s.spring_gain,
                     vjoy::ET_DAMPER => s.damper_gain,
@@ -363,7 +363,7 @@ impl WheelDriver {
             .iter()
             .zip(self.conditions.iter())
             .filter(|(_, w)| w.playing)
-            .map(|((_, _, name), _)| *name)
+            .map(|((kind, _), _)| vjoy::effect_name(*kind))
             .collect()
     }
 

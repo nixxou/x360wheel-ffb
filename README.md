@@ -29,15 +29,17 @@ cargo build --release
 target\release\x360wheel-ffb.exe
 ```
 
+Interface en anglais par défaut ; français dans Settings → Application.
+
 Onglets :
 
 | Onglet | Contenu |
 |---|---|
+| Accueil (Home) | installation pas à pas : récepteur et pilote WinUSB (Zadig téléchargé, vérifié et lancé ; retour au pilote Microsoft automatique), vJoy (installation et désinstallation de la version 2.2.2 officielle, vérification de version), configuration automatique de vJoy 1 (`vJoyConfig`), état du volant ; détail de toutes les vérifications |
 | Activité | par volant : angle, pédales, boutons, force envoyée, vibration, autocentrage, courbe force / angle sur 10 s, effets demandés par le jeu |
 | Réglages | force maximale et minimale, lissage, sens, autocentrage, effets transmis et leurs gains, vibration, rotation, courbe et zone morte de direction, mode et sens des pédales, ordre des boutons ; appliqués en direct |
 | Tests des effets | force à gauche / à droite, choc, ressort, amortisseur, friction, inertie, vibration aiguë / grave, avec intensité et durée |
 | Profils | un jeu de réglages par jeu : créer, renommer, supprimer, choisir ; démarrage automatique du pont |
-| Diagnostic | récepteur et pilote WinUSB, vJoy (installé, activé, versions, périphérique, axes, boutons, POV, effets, occupé par un autre programme), HidHide, ViGEmBus |
 | Journal | événements (connexions, commandes refusées, essais, erreurs) |
 
 Configuration : `%APPDATA%\x360wheel-ffb\config.toml`.

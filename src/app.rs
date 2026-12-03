@@ -1,36 +1,50 @@
-//! Interface : activité en direct, réglages, essais d'effets, profils, diagnostic, journal.
+//! Interface : accueil (installation pas à pas), activité, réglages, essais d'effets,
+//! profils, journal. Anglais par défaut, français dans les réglages.
 
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, Vec2};
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 
 use crate::config::{ButtonLayout, Config, PedalMode, Settings};
-use crate::diagnostics::{self, Check, Level};
+use crate::diagnostics::{self, Level, Overview, ReceiverState, Vjoy1State, VjoyState};
 use crate::engine::{Engine, SlotView};
+use crate::i18n::{self, Language};
 use crate::journal;
 use crate::protocol::{button, SLOTS};
+use crate::setup::Action;
 use crate::vjoy;
+use crate::{tr, trf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    Home,
     Activity,
     Settings,
     Tests,
     Profiles,
-    Diagnostics,
     Journal,
+}
+
+struct Task {
+    action: Action,
+    handle: JoinHandle<Result<String, String>>,
+    restart_bridge: bool,
 }
 
 pub struct App {
     engine: Arc<Engine>,
     config: Config,
-    /// Réglages en cours d'édition (appliqués en direct au pont).
     edit: Settings,
     tab: Tab,
-    diag: Vec<Check>,
-    diag_at: Option<Instant>,
+    overview: Overview,
+    overview_at: Instant,
+    pending: Option<Action>,
+    task: Option<Task>,
+    last_result: Option<(Action, Result<String, String>)>,
+    zadig_steps: bool,
     test_slot: usize,
     test_percent: f32,
     test_secs: f32,
@@ -45,16 +59,25 @@ const ORANGE: Color32 = Color32::from_rgb(230, 150, 40);
 const RED: Color32 = Color32::from_rgb(220, 70, 60);
 const BLUE: Color32 = Color32::from_rgb(80, 150, 230);
 
+fn player(n: usize) -> String {
+    trf!("P{}", "J{}", n + 1)
+}
+
 impl App {
     pub fn new(engine: Arc<Engine>, config: Config, load_error: Option<String>) -> App {
         let edit = config.active();
+        let overview = diagnostics::run(engine.receiver_open());
         let mut app = App {
             engine,
             config,
             edit,
-            tab: Tab::Activity,
-            diag: Vec::new(),
-            diag_at: None,
+            tab: Tab::Home,
+            overview,
+            overview_at: Instant::now(),
+            pending: None,
+            task: None,
+            last_result: None,
+            zadig_steps: false,
             test_slot: 0,
             test_percent: 40.0,
             test_secs: 2.0,
@@ -64,9 +87,8 @@ impl App {
             message: None,
         };
         if let Some(e) = load_error {
-            app.flash(format!("Configuration non lue, valeurs par défaut : {e}"));
+            app.flash(trf!("Settings not read, defaults used: {e}", "Configuration non lue, valeurs par défaut : {e}"));
         }
-        app.refresh_diag();
         app
     }
 
@@ -76,15 +98,15 @@ impl App {
         self.message = Some((msg, Instant::now()));
     }
 
-    fn refresh_diag(&mut self) {
-        self.diag = diagnostics::run(self.engine.receiver_open());
-        self.diag_at = Some(Instant::now());
+    fn refresh(&mut self) {
+        self.overview = diagnostics::run(self.engine.receiver_open());
+        self.overview_at = Instant::now();
     }
 
     fn save_config(&mut self) {
         match self.config.save() {
-            Ok(p) => self.flash(format!("Configuration enregistrée : {}", p.display())),
-            Err(e) => self.flash(format!("Enregistrement impossible : {e}")),
+            Ok(p) => self.flash(trf!("Settings saved: {}", "Configuration enregistrée : {}", p.display())),
+            Err(e) => self.flash(trf!("Cannot save: {e}", "Enregistrement impossible : {e}")),
         }
     }
 
@@ -99,33 +121,74 @@ impl App {
         self.save_config();
     }
 
+    fn start_bridge(&mut self) {
+        self.engine.set_settings(self.edit.clone());
+        if let Err(e) = self.engine.start() {
+            self.flash(trf!("Cannot start: {e}", "Démarrage impossible : {e}"));
+            self.tab = Tab::Home;
+        }
+        self.refresh();
+    }
+
+    fn launch(&mut self, action: Action) {
+        let restart_bridge = action.needs_bridge_stopped() && self.engine.is_running();
+        if action.needs_bridge_stopped() {
+            self.engine.stop();
+        }
+        if action == Action::InstallWinUsb {
+            self.zadig_steps = true;
+        }
+        journal::push(action.label());
+        let handle = std::thread::spawn(move || action.run());
+        self.task = Some(Task { action, handle, restart_bridge });
+        self.last_result = None;
+    }
+
+    fn poll_task(&mut self) {
+        if self.task.as_ref().is_some_and(|t| t.handle.is_finished()) {
+            let t = self.task.take().unwrap();
+            let result = t.handle.join().unwrap_or_else(|_| Err("panic".into()));
+            match &result {
+                Ok(m) => journal::push(m.clone()),
+                Err(e) => journal::push(trf!("Failed: {e}", "Échec : {e}")),
+            }
+            self.last_result = Some((t.action, result));
+            self.refresh();
+            if t.restart_bridge || (self.overview.ready() && !self.engine.is_running() && self.config.autostart) {
+                self.start_bridge();
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- barre du haut
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.heading("Volant Xbox 360 — retour de force");
+            ui.heading(tr!("Xbox 360 Wheel — Force Feedback", "Volant Xbox 360 — retour de force"));
             ui.separator();
             if self.engine.is_running() {
-                ui.label(RichText::new("● Pont actif").color(GREEN).strong());
-                if ui.button("Arrêter").on_hover_text("Force à zéro, autocentrage rétabli, récepteur et vJoy libérés").clicked() {
+                ui.label(RichText::new(tr!("● Bridge running", "● Pont actif")).color(GREEN).strong());
+                if ui
+                    .button(tr!("Stop", "Arrêter"))
+                    .on_hover_text(tr!(
+                        "Force to zero, auto-centering restored, receiver and vJoy released",
+                        "Force à zéro, autocentrage rétabli, récepteur et vJoy libérés"
+                    ))
+                    .clicked()
+                {
                     self.engine.stop();
-                    self.refresh_diag();
+                    self.refresh();
                 }
             } else {
-                ui.label(RichText::new("● Pont arrêté").color(ORANGE).strong());
-                if ui.button("Démarrer").clicked() {
-                    self.engine.set_settings(self.edit.clone());
-                    if let Err(e) = self.engine.start() {
-                        self.flash(format!("Démarrage impossible : {e}"));
-                        self.tab = Tab::Diagnostics;
-                    }
-                    self.refresh_diag();
+                ui.label(RichText::new(tr!("● Bridge stopped", "● Pont arrêté")).color(ORANGE).strong());
+                if ui.add_enabled(self.task.is_none(), egui::Button::new(tr!("Start", "Démarrer"))).clicked() {
+                    self.start_bridge();
                 }
             }
             ui.separator();
-            ui.label("Profil :");
+            ui.label(tr!("Profile:", "Profil :"));
             let mut chosen = None;
-            egui::ComboBox::from_id_salt("profil")
+            egui::ComboBox::from_id_salt("profile")
                 .selected_text(self.config.active_profile.clone())
                 .show_ui(ui, |ui| {
                     for name in self.config.profiles.keys() {
@@ -134,24 +197,17 @@ impl App {
                         }
                     }
                 });
-            if let Some(name) = chosen {
-                if name != self.config.active_profile {
-                    self.switch_profile(name);
-                }
+            if let Some(name) = chosen.filter(|n| *n != self.config.active_profile) {
+                self.switch_profile(name);
             }
             if self.profile_dirty() {
-                ui.label(RichText::new("modifié").color(ORANGE)).on_hover_text("Réglages appliqués mais pas encore enregistrés dans le profil");
-                if ui.button("Enregistrer").clicked() {
+                ui.label(RichText::new(tr!("modified", "modifié")).color(ORANGE));
+                if ui.button(tr!("Save", "Enregistrer")).clicked() {
                     self.config.profiles.insert(self.config.active_profile.clone(), self.edit.clone());
                     self.save_config();
                 }
             }
         });
-        if let Some(e) = self.engine.last_error.lock().unwrap().clone() {
-            if !self.engine.is_running() {
-                ui.colored_label(RED, format!("Dernière erreur : {e}"));
-            }
-        }
         if let Some((msg, at)) = &self.message {
             if at.elapsed() < Duration::from_secs(6) {
                 ui.label(RichText::new(msg).italics());
@@ -162,146 +218,270 @@ impl App {
     fn tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             for (tab, label) in [
-                (Tab::Activity, "Activité"),
-                (Tab::Settings, "Réglages"),
-                (Tab::Tests, "Tests des effets"),
-                (Tab::Profiles, "Profils"),
-                (Tab::Diagnostics, "Diagnostic"),
-                (Tab::Journal, "Journal"),
+                (Tab::Home, tr!("Home", "Accueil")),
+                (Tab::Activity, tr!("Activity", "Activité")),
+                (Tab::Settings, tr!("Settings", "Réglages")),
+                (Tab::Tests, tr!("Effect tests", "Tests des effets")),
+                (Tab::Profiles, tr!("Profiles", "Profils")),
+                (Tab::Journal, tr!("Log", "Journal")),
             ] {
                 let mut text = RichText::new(label);
-                if tab == Tab::Diagnostics && self.diag.iter().any(|c| c.level == Level::Error) {
+                if tab == Tab::Home && !self.overview.ready() {
                     text = text.color(RED);
                 }
                 if ui.selectable_label(self.tab == tab, text).clicked() {
                     self.tab = tab;
-                    if tab == Tab::Diagnostics {
-                        self.refresh_diag();
+                    if tab == Tab::Home {
+                        self.refresh();
                     }
                 }
             }
         });
     }
 
+    // ---------------------------------------------------------------- Accueil
+
+    fn home(&mut self, ui: &mut egui::Ui) {
+        // Vérification périodique (branchement du récepteur, installation terminée…).
+        if self.task.is_none() && self.overview_at.elapsed() > Duration::from_secs(3) {
+            self.refresh();
+        }
+        let wheels: Vec<usize> = (0..SLOTS).filter(|&n| self.engine.view(n).connected).collect();
+        let ov = self.overview.clone();
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            // Résumé en une phrase.
+            let (text, color) = if !ov.ready() {
+                let left = [ov.receiver == ReceiverState::Ready, ov.vjoy == VjoyState::Ready, ov.vjoy1 == Vjoy1State::Ready]
+                    .iter()
+                    .filter(|ok| !**ok)
+                    .count();
+                (trf!("Setup: {left} step(s) left", "Installation : il reste {left} étape(s)"), ORANGE)
+            } else if !self.engine.is_running() {
+                (tr!("Everything is installed. Start the bridge.", "Tout est installé. Démarrez le pont.").to_string(), ORANGE)
+            } else if wheels.is_empty() {
+                (tr!("Ready. Turn on the wheel.", "Prêt. Allumez le volant.").to_string(), ORANGE)
+            } else {
+                (tr!("✔ All set. Launch your game!", "✔ Tout est prêt. Lancez votre jeu !").to_string(), GREEN)
+            };
+            ui.add_space(6.0);
+            ui.label(RichText::new(text).size(22.0).strong().color(color));
+            ui.add_space(6.0);
+
+            self.task_and_confirmation(ui);
+
+            // Étape 1 : récepteur.
+            let (lvl, title) = match ov.receiver {
+                ReceiverState::Ready => (Level::Ok, tr!("Wireless receiver", "Récepteur sans fil")),
+                ReceiverState::WrongDriver => (Level::Error, tr!("Wireless receiver: driver to change", "Récepteur sans fil : pilote à changer")),
+                ReceiverState::Missing => (Level::Error, tr!("Wireless receiver: not found", "Récepteur sans fil : introuvable")),
+            };
+            let busy = self.task.is_some();
+            step_card(ui, 1, lvl, title, &ov.receiver_text, |ui| {
+                ui.label(RichText::new(tr!(
+                    "The Xbox 360 wireless receiver for PC must use the WinUSB driver so that this application can talk to the wheel.",
+                    "Le récepteur sans fil Xbox 360 pour PC doit utiliser le pilote WinUSB pour que l'application puisse parler au volant."
+                )).weak());
+                ui.horizontal(|ui| {
+                    if ov.receiver != ReceiverState::Ready
+                        && ui.add_enabled(!busy, egui::Button::new(RichText::new(Action::InstallWinUsb.label()).strong())).clicked()
+                    {
+                        self.pending = Some(Action::InstallWinUsb);
+                    }
+                    if ov.receiver == ReceiverState::Ready
+                        && ui.add_enabled(!busy, egui::Button::new(Action::RestoreMicrosoftDriver.label())).clicked()
+                    {
+                        self.pending = Some(Action::RestoreMicrosoftDriver);
+                    }
+                    if ui.button(tr!("Check again", "Vérifier à nouveau")).clicked() {
+                        self.refresh();
+                    }
+                });
+                if self.zadig_steps && ov.receiver != ReceiverState::Ready {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.label(RichText::new(tr!("In Zadig:", "Dans Zadig :")).strong());
+                        ui.label(tr!(
+                            "1. In the list, choose « Xbox 360 Wireless Receiver for Windows » (USB ID 045E 0719). If it is missing: Options → List All Devices.",
+                            "1. Dans la liste, choisissez « Xbox 360 Wireless Receiver for Windows » (USB ID 045E 0719). S'il n'apparaît pas : Options → List All Devices."
+                        ));
+                        ui.label(tr!(
+                            "2. Check that the driver on the right of the green arrow is WinUSB.",
+                            "2. Vérifiez que le pilote à droite de la flèche verte est WinUSB."
+                        ));
+                        ui.label(tr!(
+                            "3. Click « Replace Driver » (or « Install Driver ») and wait for the success message.",
+                            "3. Cliquez sur « Replace Driver » (ou « Install Driver ») et attendez le message de réussite."
+                        ));
+                        ui.label(tr!(
+                            "4. Come back here: the check runs again by itself.",
+                            "4. Revenez ici : la vérification se refait toute seule."
+                        ));
+                    });
+                } else if ov.receiver == ReceiverState::Ready {
+                    self.zadig_steps = false;
+                }
+            });
+
+            // Étape 2 : vJoy.
+            let (lvl, title) = match ov.vjoy {
+                VjoyState::Ready => (Level::Ok, tr!("vJoy (virtual wheel for games)", "vJoy (volant virtuel pour les jeux)")),
+                VjoyState::WrongVersion => (Level::Warning, tr!("vJoy: other version", "vJoy : autre version")),
+                VjoyState::Disabled => (Level::Error, tr!("vJoy: disabled", "vJoy : désactivé")),
+                VjoyState::NotInstalled => (Level::Error, tr!("vJoy: not installed", "vJoy : non installé")),
+            };
+            step_card(ui, 2, lvl, title, &ov.vjoy_text, |ui| {
+                ui.label(RichText::new(tr!(
+                    "Games see the wheel through vJoy, a virtual DirectInput wheel with force feedback.",
+                    "Les jeux voient le volant à travers vJoy, un volant DirectInput virtuel avec retour de force."
+                )).weak());
+                ui.horizontal(|ui| {
+                    if matches!(ov.vjoy, VjoyState::NotInstalled | VjoyState::WrongVersion)
+                        && ui.add_enabled(!busy, egui::Button::new(RichText::new(Action::InstallVjoy.label()).strong())).clicked()
+                    {
+                        self.pending = Some(Action::InstallVjoy);
+                    }
+                    if ov.vjoy != VjoyState::NotInstalled
+                        && ui.add_enabled(!busy, egui::Button::new(Action::UninstallVjoy.label())).clicked()
+                    {
+                        self.pending = Some(Action::UninstallVjoy);
+                    }
+                });
+            });
+
+            // Étape 3 : vJoy 1.
+            let (lvl, title) = match ov.vjoy1 {
+                Vjoy1State::Ready => (Level::Ok, tr!("vJoy device 1", "Périphérique vJoy 1")),
+                Vjoy1State::Busy => (Level::Error, tr!("vJoy device 1: used by another program", "Périphérique vJoy 1 : utilisé par un autre programme")),
+                Vjoy1State::Unknown => (Level::Info, tr!("vJoy device 1", "Périphérique vJoy 1")),
+                _ => (Level::Error, tr!("vJoy device 1: to configure", "Périphérique vJoy 1 : à configurer")),
+            };
+            step_card(ui, 3, lvl, title, &ov.vjoy1_text, |ui| {
+                ui.label(RichText::new(tr!(
+                    "Needs: steering axis X, pedal axes Y and Z, 16 buttons, a 4-direction D-pad, every effect.",
+                    "Il faut : axe X pour la direction, axes Y et Z pour les pédales, 16 boutons, une croix 4 directions, tous les effets."
+                )).weak());
+                let can = ov.vjoy != VjoyState::NotInstalled && !busy;
+                let label = if ov.vjoy1 == Vjoy1State::Ready {
+                    RichText::new(tr!("Reconfigure vJoy 1", "Reconfigurer vJoy 1"))
+                } else {
+                    RichText::new(Action::ConfigureVjoy1.label()).strong()
+                };
+                if ui.add_enabled(can, egui::Button::new(label)).clicked() {
+                    self.pending = Some(Action::ConfigureVjoy1);
+                }
+            });
+
+            // Étape 4 : volant et pont.
+            let lvl = if self.engine.is_running() && !wheels.is_empty() { Level::Ok } else { Level::Warning };
+            let text = if !self.engine.is_running() {
+                tr!("The bridge is stopped.", "Le pont est arrêté.").to_string()
+            } else if wheels.is_empty() {
+                tr!("No wheel yet.", "Aucun volant pour l'instant.").to_string()
+            } else {
+                trf!("Connected: {}", "Connecté(s) : {}", wheels.iter().map(|&n| player(n)).collect::<Vec<_>>().join(", "))
+            };
+            step_card(ui, 4, lvl, tr!("Wheel", "Volant"), &text, |ui| {
+                if !self.engine.is_running() {
+                    if ui.add_enabled(self.overview.ready() && !busy, egui::Button::new(RichText::new(tr!("Start the bridge", "Démarrer le pont")).strong())).clicked() {
+                        self.start_bridge();
+                    }
+                } else if wheels.is_empty() {
+                    ui.label(tr!(
+                        "Plug in the wheel's power supply (needed for force feedback), press the Guide button, then turn the wheel a little: it only reports when something changes.",
+                        "Branchez le bloc secteur du volant (nécessaire au retour de force), appuyez sur le bouton Guide, puis tournez un peu le volant : il ne se signale que quand quelque chose change."
+                    ));
+                } else if ui.button(tr!("See the activity", "Voir l'activité")).clicked() {
+                    self.tab = Tab::Activity;
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.collapsing(tr!("Details of every check", "Détail de toutes les vérifications"), |ui| {
+                egui::Grid::new("details").striped(true).num_columns(3).show(ui, |ui| {
+                    for c in &ov.details {
+                        let (icon, color) = level_icon(c.level);
+                        ui.label(RichText::new(icon).color(color).strong());
+                        ui.label(RichText::new(&c.title).strong());
+                        ui.vertical(|ui| {
+                            if !c.detail.is_empty() {
+                                ui.label(&c.detail);
+                            }
+                            if !c.hint.is_empty() && c.level != Level::Ok {
+                                ui.label(RichText::new(&c.hint).italics().color(color));
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+                ui.label(RichText::new(tr!(
+                    "If a game sees the wheel twice (vJoy plus another device), hide the other one with HidHide.",
+                    "Si un jeu voit le volant en double (vJoy et un autre périphérique), cachez l'autre avec HidHide."
+                )).weak());
+            });
+        });
+    }
+
+    fn task_and_confirmation(&mut self, ui: &mut egui::Ui) {
+        if let Some(t) = &self.task {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(t.action.label()).strong());
+                    ui.label(tr!("in progress… (a Windows prompt may ask for administrator rights)", "en cours… (Windows peut demander les droits administrateur)"));
+                });
+            });
+            ui.add_space(6.0);
+        }
+        if let Some((action, result)) = &self.last_result {
+            let (text, color) = match result {
+                Ok(m) => (format!("✔ {} — {m}", action.label()), GREEN),
+                Err(e) => (format!("✖ {} — {e}", action.label()), RED),
+            };
+            ui.colored_label(color, text);
+            ui.add_space(6.0);
+        }
+        if let Some(action) = self.pending {
+            let mut close = false;
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.label(RichText::new(action.label()).strong());
+                ui.label(action.confirmation());
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new(tr!("Continue", "Continuer")).strong()).clicked() {
+                        self.launch(action);
+                        close = true;
+                    }
+                    if ui.button(tr!("Cancel", "Annuler")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if close {
+                self.pending = None;
+            }
+            ui.add_space(6.0);
+        }
+    }
+
     // ---------------------------------------------------------------- Activité
 
     fn activity(&mut self, ui: &mut egui::Ui) {
         if !self.engine.is_running() {
-            ui.label("Le pont est arrêté. Démarrez-le avec le bouton en haut.");
+            ui.label(tr!("The bridge is stopped. Start it from the Home tab.", "Le pont est arrêté. Démarrez-le depuis l'onglet Accueil."));
             return;
         }
         let views: Vec<(usize, SlotView)> = (0..SLOTS).map(|n| (n, self.engine.view(n))).collect();
         if views.iter().all(|(_, v)| !v.connected) {
-            ui.label("Aucun volant détecté. Allumez le volant (bouton Guide), puis touchez-le : il n'émet que quand quelque chose change.");
+            ui.label(tr!(
+                "No wheel detected. Turn it on (Guide button), then touch it: it only reports when something changes.",
+                "Aucun volant détecté. Allumez-le (bouton Guide), puis touchez-le : il ne se signale que quand quelque chose change."
+            ));
             return;
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (n, v) in views.iter().filter(|(_, v)| v.connected) {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    self.wheel_card(ui, *n, v);
-                });
+                egui::Frame::group(ui.style()).show(ui, |ui| wheel_card(ui, *n, v));
                 ui.add_space(8.0);
             }
-        });
-    }
-
-    fn wheel_card(&self, ui: &mut egui::Ui, n: usize, v: &SlotView) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("J{}", n + 1)).heading().strong());
-            ui.label(&v.vjoy_status);
-            ui.separator();
-            let age = v.since_last_packet.map(|d| format!("{:.1} s", d.as_secs_f32())).unwrap_or("-".into());
-            ui.label(format!("{} rapports, {} paquets, dernier il y a {age}", v.reports, v.packets));
-        });
-        ui.columns(2, |cols| {
-            let ui = &mut cols[0];
-            ui.label(RichText::new("Entrées").strong());
-            ui.horizontal(|ui| {
-                ui.label(format!("Volant {:+6}", v.state.steering));
-                centered_bar(ui, v.state.steering as f32 / 32768.0, 260.0, BLUE);
-            });
-            ui.horizontal(|ui| {
-                ui.label("Accélérateur");
-                ui.add(egui::ProgressBar::new(v.state.throttle as f32 / 255.0).desired_width(200.0).text(format!("{}", v.state.throttle)));
-            });
-            ui.horizontal(|ui| {
-                ui.label("Frein          ");
-                ui.add(egui::ProgressBar::new(v.state.brake as f32 / 255.0).desired_width(200.0).text(format!("{}", v.state.brake)));
-            });
-            ui.horizontal_wrapped(|ui| {
-                for (bit, name) in button::NAMES {
-                    let on = v.state.buttons & bit != 0;
-                    let text = RichText::new(name).monospace();
-                    ui.label(if on { text.color(Color32::BLACK).background_color(GREEN) } else { text.weak() });
-                }
-            });
-
-            let ui = &mut cols[1];
-            ui.label(RichText::new("Retour de force").strong());
-            ui.horizontal(|ui| {
-                ui.label(format!("Force {:+4} / 127", v.output));
-                centered_bar(ui, v.output as f32 / 127.0, 220.0, ORANGE);
-            });
-            ui.horizontal(|ui| {
-                ui.label(format!(
-                    "Autocentrage : {}",
-                    if v.autocenter_off { "coupé (le jeu gère)" } else { "actif" }
-                ));
-                ui.separator();
-                ui.label(format!("Gain du jeu : {:.0} %", v.device_gain * 100.0));
-            });
-            ui.horizontal(|ui| {
-                ui.label("Vibration aigu");
-                ui.add(egui::ProgressBar::new(v.rumble.0 as f32 / 255.0).desired_width(90.0));
-                ui.label("grave");
-                ui.add(egui::ProgressBar::new(v.rumble.1 as f32 / 255.0).desired_width(90.0));
-            });
-            if !v.conditions_playing.is_empty() {
-                ui.label(format!("Conditions actives : {}", v.conditions_playing.join(", ")));
-            }
-            ui.label(format!("Effets créés sur le volant : {}   Rejets : {}", v.created, v.rejects));
-        });
-
-        Plot::new(format!("courbe{n}"))
-            .height(150.0)
-            .legend(Legend::default())
-            .allow_drag(false)
-            .allow_zoom(false)
-            .allow_scroll(false)
-            .include_y(-1.0)
-            .include_y(1.0)
-            .show(ui, |p| {
-                let t_end = v.history.last().map(|s| s.t).unwrap_or(0.0);
-                let force: Vec<[f64; 2]> = v.history.iter().map(|s| [s.t - t_end, s.force as f64]).collect();
-                let steer: Vec<[f64; 2]> = v.history.iter().map(|s| [s.t - t_end, s.steering as f64]).collect();
-                p.line(Line::new("force envoyée", PlotPoints::new(force)).color(ORANGE));
-                p.line(Line::new("angle du volant", PlotPoints::new(steer)).color(BLUE));
-            });
-
-        ui.collapsing(format!("Effets demandés par le jeu ({})", v.effects.len()), |ui| {
-            egui::Grid::new(format!("effets{n}")).striped(true).show(ui, |ui| {
-                for h in ["Index", "Type", "Joue", "Intensité", "Gain", "Direction X", "Durée"] {
-                    ui.label(RichText::new(h).strong());
-                }
-                ui.end_row();
-                for (idx, e) in &v.effects {
-                    ui.label(idx.to_string());
-                    ui.label(e.name());
-                    ui.label(if e.playing { "oui" } else { "non" });
-                    let strength = match e.condition {
-                        Some(c) => format!("coef {:+.2}/{:+.2}", c.pos_coeff, c.neg_coeff),
-                        None if e.period_ms > 0 => format!("{:.2} à {:.0} Hz", e.magnitude, 1000.0 / e.period_ms as f32),
-                        None => format!("{:+.2}", e.magnitude),
-                    };
-                    ui.label(strength);
-                    ui.label(format!("{:.0} %", e.gain * 100.0));
-                    ui.label(format!("{:+.2}", e.direction_x));
-                    ui.label(e.duration.map(|d| format!("{:.2} s", d.as_secs_f32())).unwrap_or("illimitée".into()));
-                    ui.end_row();
-                }
-            });
-            ui.label("Paquets reçus :");
-            ui.label(v.counts.iter().map(|(k, c)| format!("{k} ×{c}")).collect::<Vec<_>>().join(", "));
         });
     }
 
@@ -309,80 +489,97 @@ impl App {
 
     fn settings(&mut self, ui: &mut egui::Ui) {
         let before = self.edit.clone();
+        let mut save_app = false;
         egui::ScrollArea::vertical().show(ui, |ui| {
-            let s = &mut self.edit;
-            ui.collapsing(RichText::new("Retour de force").strong(), |ui| {
-                ui.add(egui::Slider::new(&mut s.max_force, 1..=127).text("force pour 100 % du jeu"))
-                    .on_hover_text("Force du volant quand le jeu demande 100 %. 127 = maximum du volant (comme le pilote Linux).");
-                ui.add(egui::Slider::new(&mut s.min_force, 0..=40).text("force minimale"))
-                    .on_hover_text("Appliquée dès que le jeu demande une force : compense les frottements du volant. 0 = désactivé.");
-                ui.add(egui::Slider::new(&mut s.slew, 0.0..=5000.0).text("lissage (unités/s)"))
-                    .on_hover_text("Vitesse maximale de variation de la force. Plus bas = plus doux, adoucit les à-coups. 0 = sans lissage.");
-                ui.checkbox(&mut s.invert, "Inverser le sens des forces")
-                    .on_hover_text("À activer si le volant tire du mauvais côté dans un jeu.");
-                ui.checkbox(&mut s.keep_autocenter, "Garder l'autocentrage du volant")
-                    .on_hover_text("Par défaut, l'autocentrage est coupé tant que le jeu a des effets : c'est au jeu de centrer le volant.");
-                ui.checkbox(&mut s.constant_enabled, "Transmettre la force constante et la rampe");
-                ui.checkbox(&mut s.conditions_enabled, "Transmettre ressort, amortisseur, friction, inertie")
-                    .on_hover_text("Effets dont le format vient du pilote Linux ; le ressort fonctionne, les autres répondent faiblement d'après ses notes.");
-                ui.add_enabled_ui(s.conditions_enabled, |ui| {
-                    ui.add(egui::Slider::new(&mut s.spring_gain, 0.0..=2.0).text("gain ressort"));
-                    ui.add(egui::Slider::new(&mut s.damper_gain, 0.0..=2.0).text("gain amortisseur"));
-                    ui.add(egui::Slider::new(&mut s.friction_gain, 0.0..=2.0).text("gain friction"));
-                    ui.add(egui::Slider::new(&mut s.inertia_gain, 0.0..=2.0).text("gain inertie"));
+            ui.collapsing(RichText::new(tr!("Application", "Application")).strong(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Language / Langue :");
+                    for (lang, name) in [(Language::English, "English"), (Language::French, "Français")] {
+                        if ui.selectable_label(self.config.language == lang, name).clicked() && self.config.language != lang {
+                            self.config.language = lang;
+                            i18n::set(lang);
+                            save_app = true;
+                        }
+                    }
                 });
-            });
-            ui.collapsing(RichText::new("Vibration").strong(), |ui| {
-                ui.checkbox(&mut s.periodic_rumble, "Effets périodiques du jeu vers la vibration")
-                    .on_hover_text("Sinus, carré, triangle… : rendus par les moteurs de vibration plutôt que par le moteur de direction.");
-                ui.checkbox(&mut s.shock_rumble, "Impulsion de vibration sur les chocs")
-                    .on_hover_text("Quand la force monte ou s'inverse brusquement (collision, vibreur).");
-                ui.add(egui::Slider::new(&mut s.rumble_gain, 0.0..=1.0).text("intensité"));
-                ui.add(egui::Slider::new(&mut s.rumble_split_hz, 1.0..=200.0).text("séparation grave / aigu (Hz)"));
-                ui.add(egui::Slider::new(&mut s.shock_threshold, 0.05..=1.0).text("seuil de choc (fraction de la force)"));
-                ui.add(egui::Slider::new(&mut s.shock_ms, 20..=1000).text("durée de l'impulsion (ms)"));
-            });
-            ui.collapsing(RichText::new("Direction").strong(), |ui| {
-                ui.add(egui::Slider::new(&mut s.rotation, 90.0..=1080.0).text("rotation du volant (°)"))
-                    .on_hover_text("Rotation réelle de butée à butée : environ 270° pour ce volant.");
-                ui.add(egui::Slider::new(&mut s.game_rotation, 90.0..=1080.0).text("rotation supposée par le jeu (°)"))
-                    .on_hover_text("Si le jeu suppose un volant de 900°, mettez 900 : les petits mouvements deviennent naturels, mais le braquage maximal n'est plus atteint.");
-                ui.add(egui::Slider::new(&mut s.steering_gamma, 0.3..=4.0).text("courbe de sensibilité"))
-                    .on_hover_text("1 = linéaire. Au-dessus de 1 : plus doux au centre, braquage complet toujours atteint en butée.");
-                ui.add(egui::Slider::new(&mut s.steering_deadzone, 0.0..=0.2).text("zone morte au centre"));
-            });
-            ui.collapsing(RichText::new("Pédales").strong(), |ui| {
-                ui.radio_value(&mut s.pedal_mode, PedalMode::Separate, "Séparées : Y accélérateur, Z frein");
-                ui.radio_value(&mut s.pedal_mode, PedalMode::Combined, "Combinées sur Y, centrées au repos")
-                    .on_hover_text("Pour les jeux (ou navigateurs) qui lisent vJoy comme une manette et font défiler les menus quand une pédale est au minimum.");
-                ui.checkbox(&mut s.pedal_invert, "Pédales relâchées au maximum")
-                    .on_hover_text("Comme la plupart des volants du commerce.");
-                ui.add(egui::Slider::new(&mut s.pedal_deadzone, 0.0..=0.3).text("zone morte en début de course"));
-            });
-            ui.collapsing(RichText::new("Boutons").strong(), |ui| {
-                ui.radio_value(&mut s.button_layout, ButtonLayout::G920, "Ordre Logitech G920 (A, B, X, Y, RB, LB, Start, Back, RS, LS, Guide)")
-                    .on_hover_text("Ordre que beaucoup de jeux connaissent.");
-                ui.radio_value(&mut s.button_layout, ButtonLayout::Gamepad, "Ordre manette (A, B, X, Y, LB, RB, Back, Start, LS, RS, Guide)");
-            });
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("Valeurs par défaut").clicked() {
-                    *s = Settings::default();
+                if ui.checkbox(&mut self.config.autostart, tr!("Start the bridge when the application opens", "Démarrer le pont à l'ouverture de l'application")).changed() {
+                    save_app = true;
                 }
             });
+            let s = &mut self.edit;
+            ui.collapsing(RichText::new(tr!("Force feedback", "Retour de force")).strong(), |ui| {
+                ui.add(egui::Slider::new(&mut s.max_force, 1..=127).text(tr!("force at 100 % from the game", "force pour 100 % du jeu")))
+                    .on_hover_text(tr!("Wheel force when the game asks for 100 %. 127 = the wheel's maximum.", "Force du volant quand le jeu demande 100 %. 127 = maximum du volant."));
+                ui.add(egui::Slider::new(&mut s.min_force, 0..=40).text(tr!("minimum force", "force minimale")))
+                    .on_hover_text(tr!("Applied as soon as the game asks for a force: overcomes the wheel's friction. 0 = off.", "Appliquée dès que le jeu demande une force : compense les frottements du volant. 0 = désactivé."));
+                ui.add(egui::Slider::new(&mut s.slew, 0.0..=5000.0).text(tr!("smoothing (units/s)", "lissage (unités/s)")))
+                    .on_hover_text(tr!("Maximum rate of change of the force. Lower = softer, removes jolts. 0 = no smoothing.", "Vitesse maximale de variation de la force. Plus bas = plus doux, sans à-coups. 0 = sans lissage."));
+                ui.checkbox(&mut s.invert, tr!("Invert force direction", "Inverser le sens des forces"))
+                    .on_hover_text(tr!("Turn on if the wheel pulls the wrong way in a game.", "À activer si le volant tire du mauvais côté dans un jeu."));
+                ui.checkbox(&mut s.keep_autocenter, tr!("Keep the wheel's auto-centering", "Garder l'autocentrage du volant"))
+                    .on_hover_text(tr!("By default it is turned off while the game has effects: the game centers the wheel.", "Par défaut, il est coupé tant que le jeu a des effets : c'est le jeu qui centre le volant."));
+                ui.checkbox(&mut s.constant_enabled, tr!("Send constant force and ramp", "Transmettre la force constante et la rampe"));
+                ui.checkbox(&mut s.conditions_enabled, tr!("Send spring, damper, friction, inertia", "Transmettre ressort, amortisseur, friction, inertie"));
+                ui.add_enabled_ui(s.conditions_enabled, |ui| {
+                    ui.add(egui::Slider::new(&mut s.spring_gain, 0.0..=2.0).text(tr!("spring gain", "gain ressort")));
+                    ui.add(egui::Slider::new(&mut s.damper_gain, 0.0..=2.0).text(tr!("damper gain", "gain amortisseur")));
+                    ui.add(egui::Slider::new(&mut s.friction_gain, 0.0..=2.0).text(tr!("friction gain", "gain friction")));
+                    ui.add(egui::Slider::new(&mut s.inertia_gain, 0.0..=2.0).text(tr!("inertia gain", "gain inertie")));
+                });
+            });
+            ui.collapsing(RichText::new(tr!("Rumble", "Vibration")).strong(), |ui| {
+                ui.checkbox(&mut s.periodic_rumble, tr!("Send the game's periodic effects to rumble", "Effets périodiques du jeu vers la vibration"))
+                    .on_hover_text(tr!("Sine, square, triangle…: played by the rumble motors instead of the steering motor.", "Sinus, carré, triangle… : rendus par les moteurs de vibration plutôt que par le moteur de direction."));
+                ui.checkbox(&mut s.shock_rumble, tr!("Rumble pulse on impacts", "Impulsion de vibration sur les chocs"))
+                    .on_hover_text(tr!("When the force rises or reverses suddenly (collision, kerb).", "Quand la force monte ou s'inverse brusquement (collision, vibreur)."));
+                ui.add(egui::Slider::new(&mut s.rumble_gain, 0.0..=1.0).text(tr!("strength", "intensité")));
+                ui.add(egui::Slider::new(&mut s.rumble_split_hz, 1.0..=200.0).text(tr!("low / high motor split (Hz)", "séparation grave / aigu (Hz)")));
+                ui.add(egui::Slider::new(&mut s.shock_threshold, 0.05..=1.0).text(tr!("impact threshold (fraction of force)", "seuil de choc (fraction de la force)")));
+                ui.add(egui::Slider::new(&mut s.shock_ms, 20..=1000).text(tr!("pulse length (ms)", "durée de l'impulsion (ms)")));
+            });
+            ui.collapsing(RichText::new(tr!("Steering", "Direction")).strong(), |ui| {
+                ui.add(egui::Slider::new(&mut s.rotation, 90.0..=1080.0).text(tr!("wheel rotation (°)", "rotation du volant (°)")))
+                    .on_hover_text(tr!("Real lock-to-lock rotation: about 270° for this wheel.", "Rotation réelle de butée à butée : environ 270° pour ce volant."));
+                ui.add(egui::Slider::new(&mut s.game_rotation, 90.0..=1080.0).text(tr!("rotation assumed by the game (°)", "rotation supposée par le jeu (°)")))
+                    .on_hover_text(tr!("If the game assumes a 900° wheel, set 900: small moves feel natural, but full lock is no longer reached.", "Si le jeu suppose un volant de 900°, mettez 900 : les petits mouvements deviennent naturels, mais le braquage maximal n'est plus atteint."));
+                ui.add(egui::Slider::new(&mut s.steering_gamma, 0.3..=4.0).text(tr!("sensitivity curve", "courbe de sensibilité")))
+                    .on_hover_text(tr!("1 = linear. Above 1: softer around the center, full lock still reached.", "1 = linéaire. Au-dessus de 1 : plus doux au centre, braquage complet toujours atteint."));
+                ui.add(egui::Slider::new(&mut s.steering_deadzone, 0.0..=0.2).text(tr!("center dead zone", "zone morte au centre")));
+            });
+            ui.collapsing(RichText::new(tr!("Pedals", "Pédales")).strong(), |ui| {
+                ui.radio_value(&mut s.pedal_mode, PedalMode::Separate, tr!("Separate: Y throttle, Z brake", "Séparées : Y accélérateur, Z frein"));
+                ui.radio_value(&mut s.pedal_mode, PedalMode::Combined, tr!("Combined on Y, centered at rest", "Combinées sur Y, centrées au repos"))
+                    .on_hover_text(tr!("For games or browsers that read vJoy as a gamepad and scroll menus when a pedal axis is at its minimum.", "Pour les jeux ou navigateurs qui lisent vJoy comme une manette et font défiler les menus quand un axe de pédale est au minimum."));
+                ui.checkbox(&mut s.pedal_invert, tr!("Released pedals at maximum", "Pédales relâchées au maximum"))
+                    .on_hover_text(tr!("Like most retail wheels.", "Comme la plupart des volants du commerce."));
+                ui.add(egui::Slider::new(&mut s.pedal_deadzone, 0.0..=0.3).text(tr!("dead zone at the start of travel", "zone morte en début de course")));
+            });
+            ui.collapsing(RichText::new(tr!("Buttons", "Boutons")).strong(), |ui| {
+                ui.radio_value(&mut s.button_layout, ButtonLayout::G920, tr!("Logitech G920 order (A, B, X, Y, RB, LB, Start, Back, RS, LS, Guide)", "Ordre Logitech G920 (A, B, X, Y, RB, LB, Start, Back, RS, LS, Guide)"))
+                    .on_hover_text(tr!("An order many games know.", "Un ordre que beaucoup de jeux connaissent."));
+                ui.radio_value(&mut s.button_layout, ButtonLayout::Gamepad, tr!("Gamepad order (A, B, X, Y, LB, RB, Back, Start, LS, RS, Guide)", "Ordre manette (A, B, X, Y, LB, RB, Back, Start, LS, RS, Guide)"));
+            });
+            ui.separator();
+            if ui.button(tr!("Reset to defaults", "Valeurs par défaut")).clicked() {
+                *s = Settings::default();
+            }
         });
+        if save_app {
+            self.save_config();
+        }
         if self.edit != before {
             self.edit = self.edit.clone().sanitized();
             self.engine.set_settings(self.edit.clone());
         }
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label("Les réglages s'appliquent immédiatement.");
-            if ui.add_enabled(self.profile_dirty(), egui::Button::new(format!("Enregistrer dans « {} »", self.config.active_profile))).clicked() {
+            ui.label(tr!("Changes apply immediately.", "Les réglages s'appliquent immédiatement."));
+            let dirty = self.profile_dirty();
+            if ui.add_enabled(dirty, egui::Button::new(trf!("Save to « {} »", "Enregistrer dans « {} »", self.config.active_profile))).clicked() {
                 self.config.profiles.insert(self.config.active_profile.clone(), self.edit.clone());
                 self.save_config();
             }
-            if ui.add_enabled(self.profile_dirty(), egui::Button::new("Annuler les modifications")).clicked() {
+            if ui.add_enabled(dirty, egui::Button::new(tr!("Undo changes", "Annuler les modifications"))).clicked() {
                 self.edit = self.config.active();
                 self.engine.set_settings(self.edit.clone());
             }
@@ -393,81 +590,80 @@ impl App {
 
     fn tests(&mut self, ui: &mut egui::Ui) {
         if !self.engine.is_running() {
-            ui.label("Démarrez le pont pour tester les effets.");
+            ui.label(tr!("Start the bridge to test effects.", "Démarrez le pont pour tester les effets."));
             return;
         }
         let connected: Vec<usize> = (0..SLOTS).filter(|&n| self.engine.view(n).connected).collect();
         if connected.is_empty() {
-            ui.label("Aucun volant détecté : touchez le volant pour qu'il se signale.");
+            ui.label(tr!("No wheel detected: touch the wheel so that it reports.", "Aucun volant détecté : touchez le volant pour qu'il se signale."));
             return;
         }
         if !connected.contains(&self.test_slot) {
             self.test_slot = connected[0];
         }
         ui.horizontal(|ui| {
-            ui.label("Volant :");
+            ui.label(tr!("Wheel:", "Volant :"));
             for &n in &connected {
-                ui.selectable_value(&mut self.test_slot, n, format!("J{}", n + 1));
+                ui.selectable_value(&mut self.test_slot, n, player(n));
             }
         });
-        ui.colored_label(ORANGE, "⚠ Le volant va bouger réellement. Lâchez-le ou tenez-le légèrement.");
-        ui.checkbox(&mut self.test_armed, "J'ai compris, autoriser les essais de force");
-        ui.add(egui::Slider::new(&mut self.test_percent, 5.0..=100.0).text("intensité (% de la force maximale du profil)"));
-        ui.add(egui::Slider::new(&mut self.test_secs, 0.5..=10.0).text("durée (s)"));
+        ui.colored_label(ORANGE, tr!("⚠ The wheel really moves. Let go of it or hold it lightly.", "⚠ Le volant bouge réellement. Lâchez-le ou tenez-le légèrement."));
+        ui.checkbox(&mut self.test_armed, tr!("I understand, allow force tests", "J'ai compris, autoriser les essais de force"));
+        ui.add(egui::Slider::new(&mut self.test_percent, 5.0..=100.0).text(tr!("strength (% of the profile's maximum force)", "intensité (% de la force maximale du profil)")));
+        ui.add(egui::Slider::new(&mut self.test_secs, 0.5..=10.0).text(tr!("duration (s)", "durée (s)")));
         let (slot, pct, secs, armed) = (self.test_slot, self.test_percent, self.test_secs, self.test_armed);
         ui.separator();
-        ui.label(RichText::new("Force constante").strong());
+        ui.label(RichText::new(tr!("Constant force", "Force constante")).strong());
         ui.horizontal(|ui| {
-            if ui.add_enabled(armed, egui::Button::new("◀ Tirer à gauche")).clicked() {
+            if ui.add_enabled(armed, egui::Button::new(tr!("◀ Pull left", "◀ Tirer à gauche"))).clicked() {
                 self.engine.test_constant(slot, false, pct, secs);
             }
-            if ui.add_enabled(armed, egui::Button::new("Tirer à droite ▶")).clicked() {
+            if ui.add_enabled(armed, egui::Button::new(tr!("Pull right ▶", "Tirer à droite ▶"))).clicked() {
                 self.engine.test_constant(slot, true, pct, secs);
             }
-            if ui.add_enabled(armed, egui::Button::new("Choc")).on_hover_text("Saut de force bref ; avec l'option « impulsion sur les chocs », vibration en plus").clicked() {
+            if ui
+                .add_enabled(armed, egui::Button::new(tr!("Impact", "Choc")))
+                .on_hover_text(tr!("Short force jump; with « Rumble pulse on impacts », rumble too", "Saut de force bref ; avec « impulsion sur les chocs », vibration en plus"))
+                .clicked()
+            {
                 self.engine.test_shock(slot, pct);
             }
         });
-        ui.label(RichText::new("Conditions").strong());
-        ui.label("Tournez le volant à la main pendant l'essai pour sentir l'effet.");
+        ui.label(RichText::new(tr!("Conditions", "Conditions")).strong());
+        ui.label(tr!("Turn the wheel by hand during the test to feel the effect.", "Tournez le volant à la main pendant l'essai pour sentir l'effet."));
         ui.horizontal(|ui| {
-            for (kind, name) in [
-                (vjoy::ET_SPRING, "Ressort"),
-                (vjoy::ET_DAMPER, "Amortisseur"),
-                (vjoy::ET_FRICTION, "Friction"),
-                (vjoy::ET_INERTIA, "Inertie"),
-            ] {
-                if ui.add_enabled(armed, egui::Button::new(name)).clicked() {
+            for kind in [vjoy::ET_SPRING, vjoy::ET_DAMPER, vjoy::ET_FRICTION, vjoy::ET_INERTIA] {
+                if ui.add_enabled(armed, egui::Button::new(vjoy::effect_name(kind))).clicked() {
                     self.engine.test_condition(slot, kind, pct, secs);
                 }
             }
         });
         if !self.edit.conditions_enabled {
-            ui.colored_label(ORANGE, "Les conditions sont désactivées dans les réglages : ces essais n'auront pas d'effet.");
+            ui.colored_label(ORANGE, tr!("Conditions are turned off in the settings: these tests will do nothing.", "Les conditions sont désactivées dans les réglages : ces essais n'auront pas d'effet."));
         }
-        ui.label(RichText::new("Vibration").strong());
+        ui.label(RichText::new(tr!("Rumble", "Vibration")).strong());
         ui.horizontal(|ui| {
             let r = pct / 100.0;
-            if ui.button("Moteur aigu").clicked() {
+            if ui.button(tr!("High motor", "Moteur aigu")).clicked() {
                 self.engine.test_rumble(slot, r, 0.0, secs);
             }
-            if ui.button("Moteur grave").clicked() {
+            if ui.button(tr!("Low motor", "Moteur grave")).clicked() {
                 self.engine.test_rumble(slot, 0.0, r, secs);
             }
-            if ui.button("Les deux").clicked() {
+            if ui.button(tr!("Both", "Les deux")).clicked() {
                 self.engine.test_rumble(slot, r, r, secs);
             }
         });
         ui.separator();
-        if ui.button(RichText::new("■ Tout arrêter").strong()).clicked() {
+        if ui.button(RichText::new(tr!("■ Stop everything", "■ Tout arrêter")).strong()).clicked() {
             self.engine.stop_tests(slot);
         }
         ui.separator();
         let v = self.engine.view(slot);
         ui.horizontal(|ui| {
-            ui.label(format!("Force envoyée {:+4}", v.output));
+            ui.label(trf!("Force sent {:+4}", "Force envoyée {:+4}", v.output));
             centered_bar(ui, v.output as f32 / 127.0, 220.0, ORANGE);
-            ui.label(format!("Volant {:+6}", v.state.steering));
+            ui.label(trf!("Wheel {:+6}", "Volant {:+6}", v.state.steering));
             centered_bar(ui, v.state.steering as f32 / 32768.0, 220.0, BLUE);
         });
     }
@@ -475,18 +671,21 @@ impl App {
     // ---------------------------------------------------------------- Profils
 
     fn profiles(&mut self, ui: &mut egui::Ui) {
-        ui.label("Un profil regroupe tous les réglages, par exemple un par jeu. Le profil actif s'applique immédiatement.");
+        ui.label(tr!(
+            "A profile holds every setting, for example one per game. The active profile applies immediately.",
+            "Un profil regroupe tous les réglages, par exemple un par jeu. Le profil actif s'applique immédiatement."
+        ));
         ui.separator();
         let names: Vec<String> = self.config.profiles.keys().cloned().collect();
         let mut switch = None;
         let mut delete = None;
-        egui::Grid::new("profils").striped(true).show(ui, |ui| {
+        egui::Grid::new("profiles").striped(true).show(ui, |ui| {
             for name in &names {
                 let active = *name == self.config.active_profile;
                 if ui.radio(active, name).clicked() && !active {
                     switch = Some(name.clone());
                 }
-                if ui.add_enabled(names.len() > 1, egui::Button::new("Supprimer")).clicked() {
+                if ui.add_enabled(names.len() > 1, egui::Button::new(tr!("Delete", "Supprimer"))).clicked() {
                     delete = Some(name.clone());
                 }
                 ui.end_row();
@@ -506,22 +705,22 @@ impl App {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label("Nouveau profil :");
+            ui.label(tr!("New profile:", "Nouveau profil :"));
             ui.text_edit_singleline(&mut self.new_profile);
             let name = self.new_profile.trim().to_string();
             let ok = !name.is_empty() && !self.config.profiles.contains_key(&name);
-            if ui.add_enabled(ok, egui::Button::new("Créer (copie des réglages actuels)")).clicked() {
+            if ui.add_enabled(ok, egui::Button::new(tr!("Create (copy of current settings)", "Créer (copie des réglages actuels)"))).clicked() {
                 self.config.profiles.insert(name.clone(), self.edit.clone());
                 self.new_profile.clear();
                 self.switch_profile(name);
             }
         });
         ui.horizontal(|ui| {
-            ui.label(format!("Renommer « {} » en :", self.config.active_profile));
+            ui.label(trf!("Rename « {} » to:", "Renommer « {} » en :", self.config.active_profile));
             ui.text_edit_singleline(&mut self.rename_to);
             let name = self.rename_to.trim().to_string();
             let ok = !name.is_empty() && !self.config.profiles.contains_key(&name);
-            if ui.add_enabled(ok, egui::Button::new("Renommer")).clicked() {
+            if ui.add_enabled(ok, egui::Button::new(tr!("Rename", "Renommer"))).clicked() {
                 if let Some(s) = self.config.profiles.remove(&self.config.active_profile) {
                     self.config.profiles.insert(name.clone(), s);
                 }
@@ -530,52 +729,7 @@ impl App {
             }
         });
         ui.separator();
-        ui.checkbox(&mut self.config.autostart, "Démarrer le pont à l'ouverture de l'application");
-        if ui.button("Enregistrer").clicked() {
-            self.save_config();
-        }
-        ui.label(RichText::new(format!("Fichier : {}", Config::path().display())).weak());
-    }
-
-    // ---------------------------------------------------------------- Diagnostic
-
-    fn diagnostics(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui.button("Relancer les vérifications").clicked() {
-                self.refresh_diag();
-            }
-            if let Some(at) = self.diag_at {
-                ui.label(format!("il y a {:.0} s", at.elapsed().as_secs_f32()));
-            }
-        });
-        ui.separator();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("diag").striped(true).num_columns(3).show(ui, |ui| {
-                for c in &self.diag {
-                    let (icon, color) = match c.level {
-                        Level::Ok => ("✔", GREEN),
-                        Level::Info => ("ℹ", BLUE),
-                        Level::Warning => ("⚠", ORANGE),
-                        Level::Error => ("✖", RED),
-                    };
-                    ui.label(RichText::new(icon).color(color).strong());
-                    ui.label(RichText::new(&c.title).strong());
-                    ui.vertical(|ui| {
-                        if !c.detail.is_empty() {
-                            ui.label(&c.detail);
-                        }
-                        if !c.hint.is_empty() && c.level != Level::Ok {
-                            ui.label(RichText::new(&c.hint).italics().color(color));
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
-            ui.separator();
-            ui.label(RichText::new("Non vérifiable automatiquement").strong());
-            ui.label("• Le bloc secteur du volant doit être branché : sans lui, pas de retour de force.");
-            ui.label("• Si un jeu voit le volant en double (vJoy et une manette), cachez l'autre périphérique avec HidHide.");
-        });
+        ui.label(RichText::new(trf!("File: {}", "Fichier : {}", Config::path().display())).weak());
     }
 
     // ---------------------------------------------------------------- Journal
@@ -583,10 +737,10 @@ impl App {
     fn journal(&mut self, ui: &mut egui::Ui) {
         let lines = journal::snapshot();
         ui.horizontal(|ui| {
-            if ui.button("Copier").clicked() {
+            if ui.button(tr!("Copy", "Copier")).clicked() {
                 ui.ctx().copy_text(lines.join("\n"));
             }
-            if ui.button("Effacer").clicked() {
+            if ui.button(tr!("Clear", "Effacer")).clicked() {
                 journal::clear();
             }
         });
@@ -597,6 +751,140 @@ impl App {
             }
         });
     }
+}
+
+fn level_icon(level: Level) -> (&'static str, Color32) {
+    match level {
+        Level::Ok => ("✔", GREEN),
+        Level::Info => ("ℹ", BLUE),
+        Level::Warning => ("⚠", ORANGE),
+        Level::Error => ("✖", RED),
+    }
+}
+
+/// Carte d'une étape de l'installation : numéro, état, titre, explication, actions.
+fn step_card(ui: &mut egui::Ui, n: u32, level: Level, title: &str, text: &str, body: impl FnOnce(&mut egui::Ui)) {
+    let (icon, color) = level_icon(level);
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{n}")).size(20.0).strong().weak());
+            ui.label(RichText::new(icon).size(20.0).color(color));
+            ui.label(RichText::new(title).size(17.0).strong());
+        });
+        ui.label(RichText::new(text).color(color));
+        body(ui);
+    });
+    ui.add_space(6.0);
+}
+
+fn wheel_card(ui: &mut egui::Ui, n: usize, v: &SlotView) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(player(n)).heading().strong());
+        ui.label(&v.vjoy_status);
+        ui.separator();
+        let age = v.since_last_packet.map(|d| format!("{:.1} s", d.as_secs_f32())).unwrap_or("-".into());
+        ui.label(trf!("{} reports, {} packets, last {age} ago", "{} rapports, {} paquets, dernier il y a {age}", v.reports, v.packets));
+    });
+    ui.columns(2, |cols| {
+        let ui = &mut cols[0];
+        ui.label(RichText::new(tr!("Inputs", "Entrées")).strong());
+        ui.horizontal(|ui| {
+            ui.label(trf!("Steering {:+6}", "Volant {:+6}", v.state.steering));
+            centered_bar(ui, v.state.steering as f32 / 32768.0, 260.0, BLUE);
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr!("Throttle", "Accélérateur"));
+            ui.add(egui::ProgressBar::new(v.state.throttle as f32 / 255.0).desired_width(200.0).text(format!("{}", v.state.throttle)));
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr!("Brake", "Frein"));
+            ui.add(egui::ProgressBar::new(v.state.brake as f32 / 255.0).desired_width(200.0).text(format!("{}", v.state.brake)));
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (bit, name) in button::NAMES {
+                let on = v.state.buttons & bit != 0;
+                let text = RichText::new(name).monospace();
+                ui.label(if on { text.color(Color32::BLACK).background_color(GREEN) } else { text.weak() });
+            }
+        });
+
+        let ui = &mut cols[1];
+        ui.label(RichText::new(tr!("Force feedback", "Retour de force")).strong());
+        ui.horizontal(|ui| {
+            ui.label(trf!("Force {:+4} / 127", "Force {:+4} / 127", v.output));
+            centered_bar(ui, v.output as f32 / 127.0, 220.0, ORANGE);
+        });
+        ui.horizontal(|ui| {
+            ui.label(if v.autocenter_off {
+                tr!("Auto-centering: off (the game handles it)", "Autocentrage : coupé (le jeu le gère)")
+            } else {
+                tr!("Auto-centering: on", "Autocentrage : actif")
+            });
+            ui.separator();
+            ui.label(trf!("Game gain: {:.0} %", "Gain du jeu : {:.0} %", v.device_gain * 100.0));
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr!("Rumble high", "Vibration aigu"));
+            ui.add(egui::ProgressBar::new(v.rumble.0 as f32 / 255.0).desired_width(90.0));
+            ui.label(tr!("low", "grave"));
+            ui.add(egui::ProgressBar::new(v.rumble.1 as f32 / 255.0).desired_width(90.0));
+        });
+        if !v.conditions_playing.is_empty() {
+            ui.label(trf!("Active conditions: {}", "Conditions actives : {}", v.conditions_playing.join(", ")));
+        }
+        ui.label(trf!("Effects created on the wheel: {}   Rejected: {}", "Effets créés sur le volant : {}   Rejets : {}", v.created, v.rejects));
+    });
+
+    Plot::new(format!("plot{n}"))
+        .height(150.0)
+        .legend(Legend::default())
+        .allow_drag(false)
+        .allow_zoom(false)
+        .allow_scroll(false)
+        .include_y(-1.0)
+        .include_y(1.0)
+        .show(ui, |p| {
+            let t_end = v.history.last().map(|s| s.t).unwrap_or(0.0);
+            let force: Vec<[f64; 2]> = v.history.iter().map(|s| [s.t - t_end, s.force as f64]).collect();
+            let steer: Vec<[f64; 2]> = v.history.iter().map(|s| [s.t - t_end, s.steering as f64]).collect();
+            p.line(Line::new(tr!("force sent", "force envoyée"), PlotPoints::new(force)).color(ORANGE));
+            p.line(Line::new(tr!("wheel angle", "angle du volant"), PlotPoints::new(steer)).color(BLUE));
+        });
+
+    ui.collapsing(trf!("Effects requested by the game ({})", "Effets demandés par le jeu ({})", v.effects.len()), |ui| {
+        egui::Grid::new(format!("effects{n}")).striped(true).show(ui, |ui| {
+            for h in [
+                tr!("Index", "Index"),
+                tr!("Type", "Type"),
+                tr!("Playing", "Joue"),
+                tr!("Strength", "Intensité"),
+                tr!("Gain", "Gain"),
+                tr!("Direction X", "Direction X"),
+                tr!("Duration", "Durée"),
+            ] {
+                ui.label(RichText::new(h).strong());
+            }
+            ui.end_row();
+            for (idx, e) in &v.effects {
+                ui.label(idx.to_string());
+                ui.label(e.name());
+                ui.label(if e.playing { tr!("yes", "oui") } else { tr!("no", "non") });
+                let strength = match e.condition {
+                    Some(c) => format!("coef {:+.2}/{:+.2}", c.pos_coeff, c.neg_coeff),
+                    None if e.period_ms > 0 => format!("{:.2} @ {:.0} Hz", e.magnitude, 1000.0 / e.period_ms as f32),
+                    None => format!("{:+.2}", e.magnitude),
+                };
+                ui.label(strength);
+                ui.label(format!("{:.0} %", e.gain * 100.0));
+                ui.label(format!("{:+.2}", e.direction_x));
+                ui.label(e.duration.map(|d| format!("{:.2} s", d.as_secs_f32())).unwrap_or(tr!("unlimited", "illimitée").into()));
+                ui.end_row();
+            }
+        });
+        ui.label(tr!("Packets received:", "Paquets reçus :"));
+        ui.label(v.counts.iter().map(|(k, c)| format!("{k} ×{c}")).collect::<Vec<_>>().join(", "));
+    });
 }
 
 /// Barre horizontale centrée sur zéro, valeur -1 à 1.
@@ -613,7 +901,8 @@ fn centered_bar(ui: &mut egui::Ui, value: f32, width: f32, color: Color32) {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::top("haut").show(ui, |ui| {
+        self.poll_task();
+        egui::Panel::top("top").show(ui, |ui| {
             ui.add_space(4.0);
             self.top_bar(ui);
             ui.add_space(2.0);
@@ -621,11 +910,11 @@ impl eframe::App for App {
             ui.add_space(2.0);
         });
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
+            Tab::Home => self.home(ui),
             Tab::Activity => self.activity(ui),
             Tab::Settings => self.settings(ui),
             Tab::Tests => self.tests(ui),
             Tab::Profiles => self.profiles(ui),
-            Tab::Diagnostics => self.diagnostics(ui),
             Tab::Journal => self.journal(ui),
         });
         ui.ctx().request_repaint_after(Duration::from_millis(33));
