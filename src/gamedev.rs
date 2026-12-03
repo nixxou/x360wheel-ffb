@@ -141,6 +141,7 @@ impl G920Device {
                 version: crate::g920::VERSION,
                 descriptor: &descriptor,
                 instance_id: &instance,
+                container_id: crate::g920::container_id(slot),
             },
             handler,
         )?;

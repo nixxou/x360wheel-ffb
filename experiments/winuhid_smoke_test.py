@@ -4,6 +4,7 @@ import ctypes
 import subprocess
 import sys
 import time
+HOLD = float(sys.argv[2]) if len(sys.argv) > 2 else 3.0
 
 DLL = sys.argv[1] if len(sys.argv) > 1 else r"build\winuhid\WinUHid.dll"
 dll = ctypes.WinDLL(DLL, use_last_error=True)
@@ -40,7 +41,7 @@ if dev:
     d = ctypes.c_void_p(dev)
     dll.WinUHidStartDevice.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     print("start:", dll.WinUHidStartDevice(d, None, None))
-    time.sleep(3)
+    time.sleep(HOLD)
     dll.WinUHidSubmitInputReport.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
     print("input report:", dll.WinUHidSubmitInputReport(d, bytes([200, 0x05]), 2))
     out = subprocess.run(["powershell", "-NoProfile", "-Command",

@@ -165,6 +165,10 @@ pub struct Config<'a> {
     pub version: u16,
     pub descriptor: &'a [u8],
     pub instance_id: &'a str,
+    /// Identifiant de conteneur (appareil physique), au format mémoire d'un GUID Windows.
+    /// Indispensable : avec un identifiant vide, Chrome (WebHID) fusionne le périphérique
+    /// avec les autres périphériques virtuels (vJoy…) en une seule entrée.
+    pub container_id: [u8; 16],
 }
 
 unsafe extern "system" fn trampoline(ctx: *mut c_void, device: *mut c_void, event: *const EventHeader) {
@@ -215,7 +219,7 @@ impl Device {
             version_number: cfg.version,
             report_descriptor_length: cfg.descriptor.len() as u16,
             report_descriptor: cfg.descriptor.as_ptr() as *const c_void,
-            container_id: [0; 16],
+            container_id: cfg.container_id,
             instance_id: instance.as_ptr(),
             hardware_ids: std::ptr::null(),
             read_report_period_us: 0,

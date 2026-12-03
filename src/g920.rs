@@ -47,6 +47,18 @@ pub fn descriptor() -> Vec<u8> {
     d
 }
 
+/// Identifiant de conteneur propre à chaque G920 virtuel (un par joueur), au format mémoire
+/// d'un GUID : {7A3E2C10-0920-46D0-C262-0000000000NN}, NN = joueur.
+pub fn container_id(slot: usize) -> [u8; 16] {
+    let mut g = [0u8; 16];
+    g[0..4].copy_from_slice(&0x7A3E_2C10u32.to_le_bytes());
+    g[4..6].copy_from_slice(&0x0920u16.to_le_bytes());
+    g[6..8].copy_from_slice(&0x46D0u16.to_le_bytes());
+    g[8..10].copy_from_slice(&[0xC2, 0x62]);
+    g[15] = slot as u8 + 1;
+    g
+}
+
 /// Nom affiché par joy.cpl et lu par les jeux : clé OEM de DirectInput pour 046D:C262, comme
 /// l'installe le logiciel d'un vrai G920. Créée seulement si elle n'existe pas (droits
 /// administrateur, que le mode G920 a de toute façon).
