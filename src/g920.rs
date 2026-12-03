@@ -7,7 +7,6 @@
 //! [`Ffb`] pour la même traduction vers le volant que vJoy et PID, et la plage annoncée est
 //! celle du volant réel (270° par défaut).
 
-use crate::pid;
 use crate::vjoy::{self, Ffb};
 
 pub const VENDOR_ID: u16 = 0x046D;
@@ -33,18 +32,12 @@ const REAL_DESCRIPTOR: [u8; 168] = [
     0x04, 0x81, 0x00, 0x09, 0x04, 0x91, 0x00, 0xC0,
 ];
 
-/// Fin de la collection logique du joystick (premier 0xC0) : les blocs PID s'insèrent juste
-/// après, avant la fin de la collection d'application, pour que DirectInput les associe au
-/// joystick.
-const PID_INSERT_AT: usize = 111;
-
-/// Descripteur du G920 virtuel : authentique + retour de force HID standard (PID), que
-/// Windows utilise tant qu'aucun pilote Logitech ne réclame le périphérique.
+/// Descripteur du G920 virtuel : celui d'un vrai G920, tel quel. Le retour de force des jeux
+/// DirectInput passe par notre pilote d'effets OEM (DLL `x360wheel_ffb_oem`, inscrite pour
+/// `VID_046D&PID_C262`), comme chez Logitech ; HID++ reste disponible pour les applications
+/// qui pilotent le volant directement.
 pub fn descriptor() -> Vec<u8> {
-    let mut d = REAL_DESCRIPTOR[..PID_INSERT_AT].to_vec();
-    d.extend_from_slice(pid::PID_BLOCKS);
-    d.extend_from_slice(&REAL_DESCRIPTOR[PID_INSERT_AT..]);
-    d
+    REAL_DESCRIPTOR.to_vec()
 }
 
 /// Identifiant de conteneur propre à chaque G920 virtuel (un par joueur), au format mémoire
@@ -59,21 +52,6 @@ pub fn container_id(slot: usize) -> [u8; 16] {
     g
 }
 
-/// Nom affiché par joy.cpl et lu par les jeux : clé OEM de DirectInput pour 046D:C262, comme
-/// l'installe le logiciel d'un vrai G920. Créée seulement si elle n'existe pas (droits
-/// administrateur, que le mode G920 a de toute façon).
-pub fn register_name() -> Result<bool, String> {
-    let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
-    let path = "SYSTEM\\CurrentControlSet\\Control\\MediaProperties\\PrivateProperties\\Joystick\\OEM\\VID_046D&PID_C262";
-    if let Ok(k) = hklm.open_subkey(path) {
-        if k.get_value::<String, _>("OEMName").is_ok() {
-            return Ok(false);
-        }
-    }
-    let (key, _) = hklm.create_subkey(path).map_err(|e| e.to_string())?;
-    key.set_value("OEMName", &"Logitech G920 Driving Force Racing Wheel").map_err(|e| e.to_string())?;
-    Ok(true)
-}
 
 /// Rapport d'entrée 1 d'un vrai G920 (10 octets, identifiant compris) : croix (4 bits) + 19
 /// boutons, X 16 bits (0-65535, centre 32768), pédales 8 bits inversées (0xFF relâchée).
@@ -379,11 +357,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn descriptor_with_pid_is_well_formed() {
-        // …Input (Const), fin de la collection logique, puis fin de l'application à l'index 111.
-        assert_eq!(REAL_DESCRIPTOR[PID_INSERT_AT - 2..PID_INSERT_AT + 1], [0x01, 0xC0, 0xC0]);
-        crate::pid::tests::assert_well_formed(&REAL_DESCRIPTOR);
-        crate::pid::tests::assert_well_formed(&descriptor());
+    fn descriptor_is_the_real_one() {
+        assert_well_formed(&REAL_DESCRIPTOR);
+        assert_eq!(descriptor(), REAL_DESCRIPTOR);
     }
 
     #[test]
@@ -393,6 +369,27 @@ mod tests {
         assert_eq!(r[1] >> 4, 0x01); // bouton 1
         assert_eq!(u16::from_le_bytes([r[4], r[5]]), 32768);
         assert_eq!((r[6], r[7]), (0x00, 0xFF)); // accélérateur à fond, frein relâché
+    }
+
+    pub fn assert_well_formed(desc: &[u8]) {
+        let mut i = 0;
+        let mut depth = 0i32;
+        while i < desc.len() {
+            let prefix = desc[i];
+            let size = match prefix & 0x03 {
+                3 => 4,
+                n => n as usize,
+            };
+            match prefix & 0xFC {
+                0xA0 => depth += 1,
+                0xC0 => depth -= 1,
+                _ => {}
+            }
+            assert!(depth >= 0, "fin de collection en trop à l'octet {i}");
+            i += 1 + size;
+        }
+        assert_eq!(i, desc.len(), "dernier élément tronqué");
+        assert_eq!(depth, 0, "collection non fermée");
     }
 
     #[test]

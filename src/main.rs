@@ -9,7 +9,6 @@ mod ffb;
 mod g920;
 mod gamedev;
 mod journal;
-mod pid;
 mod i18n;
 mod protocol;
 mod receiver;

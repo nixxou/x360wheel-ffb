@@ -90,7 +90,6 @@ struct G920Device {
 
 impl G920Device {
     fn open(slot: usize, ffb: FfbSink, rotation: u16) -> Result<G920Device, String> {
-        let mut pid = crate::pid::PidDevice::default();
         let mut hidpp = crate::g920::Hidpp::new(rotation);
         let mut seen = 0u64;
         let handler: crate::winuhid::Handler = Box::new(move |req| {
@@ -115,24 +114,14 @@ impl G920Device {
                         }
                         return Reply::AckThenInput(reply);
                     }
-                    for p in pid.output(d) {
-                        ffb(p);
-                    }
+                    // Rien d'autre n'est attendu : le retour de force DirectInput passe par le
+                    // pilote OEM, pas par des rapports HID.
                     Reply::Ack(true)
                 }
-                Request::SetFeature(d) => Reply::Ack(pid.set_feature(d)),
-                Request::GetFeature(id) => match pid.get_feature(id) {
-                    Some(d) => Reply::Data(d),
-                    None => Reply::Ack(false),
-                },
+                Request::SetFeature(_) | Request::GetFeature(_) => Reply::Ack(false),
             }
         });
         let instance = format!("x360wheel-ffb-P{}", slot + 1);
-        match crate::g920::register_name() {
-            Ok(true) => crate::journal::push(tr!("G920 name registered for DirectInput", "Nom du G920 enregistré pour DirectInput")),
-            Ok(false) => {}
-            Err(e) => crate::journal::push(trf!("G920 name not registered: {e}", "Nom du G920 non enregistré : {e}")),
-        }
         let descriptor = crate::g920::descriptor();
         let dev = crate::winuhid::Device::create(
             &crate::winuhid::Config {

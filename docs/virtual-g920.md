@@ -39,7 +39,23 @@ DLL COM (`IDirectInputEffectDriver`) enregistrée pour `VID_046D&PID_C262`, qui 
 du jeu et les transmet à l'application. C'est la voie de SteeringWheelEmulator. Plus lourd
 (C++ ou Rust COM, enregistrement registre, sessions).
 
-## Choix retenu (3 décembre 2026) : descripteur authentique + PID + HID++
+## Choix retenu (3 décembre 2026, soir) : descripteur authentique + pilote d'effets OEM + HID++
+
+À la demande de l'utilisateur (pas de volant « bâtard » qui mélange les deux), le mode G920
+suit maintenant la voie B, comme SteeringWheelEmulator :
+
+- descripteur **exact** d'un G920, sans blocs PID (`src/pid.rs` supprimé) ;
+- retour de force DirectInput par **notre DLL** `x360wheel_ffb_oem.dll` (crate `oem/`,
+  64 et 32 bits), inscrite pour `VID_046D&PID_C262` le temps de la session par
+  `src/oemreg.rs` (sauvegarde puis restauration du registre, réparation après plantage) ;
+- la DLL ne calcule rien : elle tient la liste des effets pour répondre au jeu et pousse chaque
+  appel dans une file en mémoire partagée ; l'application (`src/oem.rs`) les traduit en
+  paquets `Ffb`, puis la traduction habituelle vers le volant (conditions jouées par le volant) ;
+- kit Logitech (`LogitechSteeringWheel.dll`) : non livré ; s'il est fourni par l'utilisateur
+  (`%ProgramData%60wheel-ffb\logisdkd|x86`, ou installation Logitech Gaming Software),
+  il est déclaré pour la session.
+
+## Choix précédent (3 décembre 2026) : descripteur authentique + PID + HID++
 
 Sur accord de l'utilisateur pour adopter la licence non commerciale de SteeringWheelEmulator
 (voir `NOTICE.md`), `src/g920.rs` reprend leur descripteur HID authentique du G920 (relevé sur

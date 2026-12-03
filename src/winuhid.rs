@@ -138,6 +138,8 @@ pub enum Request<'a> {
 
 pub enum Reply {
     Ack(bool),
+    /// Réponse à une lecture de « feature » (aucune aujourd'hui).
+    #[allow(dead_code)]
     Data(Vec<u8>),
     /// Écriture acceptée, et rapport d'entrée à envoyer en réponse (HID++).
     AckThenInput(Vec<u8>),
