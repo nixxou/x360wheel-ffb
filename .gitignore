@@ -9,5 +9,5 @@ __pycache__/
 *.pyc
 .venv/
 
-# Binaires WinUHid compilés (tools/build-winuhid.ps1)
+# Binaires WinUHid compilÃ©s (tools/build-winuhid.ps1)
 /build/
