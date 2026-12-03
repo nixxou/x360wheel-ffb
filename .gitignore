@@ -14,3 +14,7 @@ __pycache__/
 
 tools/di-ffb-test/*.exe
 tools/di-ffb-test/*.obj
+
+# Kit Logitech (binaire de Logitech) : livré dans la release, jamais dans git
+third_party/logisdk/**/*.dll
+/dist/

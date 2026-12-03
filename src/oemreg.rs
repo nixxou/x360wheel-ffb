@@ -216,8 +216,29 @@ pub fn sdk_folder() -> PathBuf {
     program_data().join("logisdk")
 }
 
-/// Kit Logitech fourni par l'utilisateur : dossier de l'application, ou installation de
-/// Logitech Gaming Software.
+/// Kit Logitech livré avec l'application (release : `logisdk\`, développement :
+/// `third_party\logisdk\`), recopié dans le dossier ProgramData où il est déclaré.
+fn install_bundled_sdk(x64: bool) {
+    let arch = if x64 { "x64" } else { "x86" };
+    let Some(src) = crate::system::find_near_exe(&format!("logisdk/{arch}/{SDK_DLL}"))
+        .or_else(|| crate::system::find_near_exe(&format!("third_party/logisdk/{arch}/{SDK_DLL}")))
+    else {
+        return;
+    };
+    let dst = sdk_folder().join(arch).join(SDK_DLL);
+    let same = std::fs::read(&src).ok().zip(std::fs::read(&dst).ok()).is_some_and(|(a, b)| a == b);
+    if !same {
+        let _ = std::fs::create_dir_all(sdk_folder().join(arch));
+        if let Err(e) = std::fs::copy(&src, &dst) {
+            if !dst.exists() {
+                journal::push(trf!("Logitech SDK ({arch}) not copied: {e}", "Kit Logitech ({arch}) non copié : {e}"));
+            }
+        }
+    }
+}
+
+/// Kit Logitech : celui de l'application ou déposé par l'utilisateur (dossier ProgramData), ou
+/// une installation de Logitech Gaming Software.
 pub fn find_sdk(x64: bool) -> Option<PathBuf> {
     let arch = if x64 { "x64" } else { "x86" };
     let pf = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_default();
@@ -359,6 +380,8 @@ pub fn begin() -> Result<Session, String> {
     if dll64.is_none() {
         return Err(trf!("G920 force feedback driver not found ({})", "pilote de retour de force G920 introuvable ({})", x360wheel_ffb_oem::DLL_NAME));
     }
+    install_bundled_sdk(true);
+    install_bundled_sdk(false);
     let sdk64 = find_sdk(true);
     let sdk32 = find_sdk(false);
 

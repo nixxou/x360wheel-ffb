@@ -1,6 +1,6 @@
 [package]
 name = "x360wheel-ffb-oem"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "Pilote d'effets DirectInput (OEM) du G920 virtuel, et file en mémoire partagée vers l'application"
 

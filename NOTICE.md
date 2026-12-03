@@ -4,6 +4,13 @@ Ce projet reprend du code ou des données des projets ci-dessous. Leurs licences
 aux parties concernées ; celle de SteeringWheelEmulator interdit tout usage commercial, ce qui
 s'étend au projet dans son ensemble tant que ces parties y figurent.
 
+## Kit Logitech (Logitech Steering Wheel SDK) — binaire de Logitech, hors du dépôt
+
+`LogitechSteeringWheel.dll` (version 8.81.15, 64 et 32 bits) est © Logitech Inc. et n'est pas
+couvert par la licence de ce projet. Il n'est pas versionné : la release l'inclut tel quel,
+signature Authenticode de Logitech intacte, pour que les jeux bâtis sur ce kit reconnaissent le
+G920 virtuel sans logiciel Logitech. Voir `third_party/logisdk/README.md`.
+
 ## SteeringWheelEmulator — licence non commerciale
 
 https://github.com/camborambo/SteeringWheelEmulator
