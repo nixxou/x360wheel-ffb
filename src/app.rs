@@ -979,13 +979,35 @@ impl App {
                         "Every 2 s the application refreshes the playing effects so that they do not end. If the wheel does not confirm a refresh (packet lost over the radio), it is sent again, up to 3 times. Without it, a lost refresh can drop the force for up to 2 s.",
                         "Toutes les 2 s, l'application relance les effets en cours pour qu'ils ne s'arrêtent pas. Si le volant ne confirme pas une relance (paquet perdu en radio), elle est renvoyée, jusqu'à 3 fois. Sans cette option, une relance perdue peut couper la force jusqu'à 2 s."
                     ));
-                ui.checkbox(&mut s.constant_enabled, tr!("Send constant force and ramp", "Transmettre la force constante et la rampe"));
-                ui.checkbox(&mut s.conditions_enabled, tr!("Send spring, damper, friction, inertia", "Transmettre ressort, amortisseur, friction, inertie"));
-                ui.add_enabled_ui(s.conditions_enabled, |ui| {
-                    ui.add(egui::Slider::new(&mut s.spring_gain, 0.0..=2.0).text(tr!("spring gain", "gain ressort")));
-                    ui.add(egui::Slider::new(&mut s.damper_gain, 0.0..=2.0).text(tr!("damper gain", "gain amortisseur")));
-                    ui.add(egui::Slider::new(&mut s.friction_gain, 0.0..=2.0).text(tr!("friction gain", "gain friction")));
-                    ui.add(egui::Slider::new(&mut s.inertia_gain, 0.0..=2.0).text(tr!("inertia gain", "gain inertie")));
+                ui.label(RichText::new(tr!("Effects sent to the wheel", "Effets transmis au volant")).strong())
+                    .on_hover_text(tr!("Untick an effect to ignore it when a game asks for it.", "Décochez un effet pour l'ignorer quand un jeu le demande."));
+                ui.horizontal_wrapped(|ui| {
+                    for kind in [vjoy::ET_CONST, vjoy::ET_RAMP] {
+                        if let Some(on) = s.effects.get_mut(kind) {
+                            ui.checkbox(on, vjoy::effect_name(kind));
+                        }
+                    }
+                });
+                // Conditions : une case et le gain du type sur la même ligne.
+                for (kind, gain) in [
+                    (vjoy::ET_SPRING, &mut s.spring_gain),
+                    (vjoy::ET_DAMPER, &mut s.damper_gain),
+                    (vjoy::ET_FRICTION, &mut s.friction_gain),
+                    (vjoy::ET_INERTIA, &mut s.inertia_gain),
+                ] {
+                    ui.horizontal(|ui| {
+                        let on = s.effects.get_mut(kind).expect("condition");
+                        ui.add_sized([110.0, 18.0], egui::Checkbox::new(on, vjoy::effect_name(kind)));
+                        let enabled = *on;
+                        ui.add_enabled(enabled, egui::Slider::new(gain, 0.0..=2.0).text(tr!("gain", "gain")));
+                    });
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for kind in [vjoy::ET_SINE, vjoy::ET_SQUARE, vjoy::ET_TRIANGLE, vjoy::ET_SAW_UP, vjoy::ET_SAW_DOWN] {
+                        if let Some(on) = s.effects.get_mut(kind) {
+                            ui.checkbox(on, vjoy::effect_name(kind));
+                        }
+                    }
                 });
                 ui.checkbox(&mut s.periodic_steering, tr!("Slow periodic effects on the steering", "Effets périodiques lents sur la direction"))
                     .on_hover_text(tr!(
@@ -1107,6 +1129,13 @@ impl App {
         ui.add(egui::Slider::new(&mut self.test_percent, 5.0..=100.0).text(tr!("strength (% of the profile's maximum force)", "intensité (% de la force maximale du profil)")));
         ui.add(egui::Slider::new(&mut self.test_secs, 0.5..=10.0).text(tr!("duration (s)", "durée (s)")));
         let (slot, pct, secs, armed) = (self.test_slot, self.test_percent, self.test_secs, self.test_armed);
+        let off: Vec<&str> = (1..=11).filter(|&k| !self.edit.effects.allows(k)).map(vjoy::effect_name).collect();
+        if !off.is_empty() {
+            ui.colored_label(
+                ORANGE,
+                trf!("Turned off in the settings (their tests do nothing): {}", "Désactivés dans les réglages (leurs essais ne font rien) : {}", off.join(", ")),
+            );
+        }
         ui.separator();
         ui.label(RichText::new(tr!("Constant force", "Force constante")).strong());
         ui.horizontal(|ui| {
@@ -1133,9 +1162,7 @@ impl App {
                 }
             }
         });
-        if !self.edit.conditions_enabled {
-            ui.colored_label(ORANGE, tr!("Conditions are turned off in the settings: these tests will do nothing.", "Les conditions sont désactivées dans les réglages : ces essais n'auront pas d'effet."));
-        }
+
         ui.label(RichText::new(tr!("Periodic and ramp", "Périodiques et rampe")).strong());
         ui.horizontal(|ui| {
             for (kind, hz) in [(vjoy::ET_SINE, 2.0), (vjoy::ET_SINE, 8.0), (vjoy::ET_SQUARE, 4.0), (vjoy::ET_TRIANGLE, 4.0), (vjoy::ET_SINE, 40.0)] {

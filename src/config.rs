@@ -21,6 +21,67 @@ pub enum ButtonLayout {
     Gamepad,
 }
 
+/// Effets du jeu transmis au volant, un interrupteur par type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EffectSwitches {
+    pub constant: bool,
+    pub ramp: bool,
+    pub spring: bool,
+    pub damper: bool,
+    pub friction: bool,
+    pub inertia: bool,
+    pub sine: bool,
+    pub square: bool,
+    pub triangle: bool,
+    pub sawtooth_up: bool,
+    pub sawtooth_down: bool,
+}
+
+impl Default for EffectSwitches {
+    fn default() -> Self {
+        EffectSwitches {
+            constant: true,
+            ramp: true,
+            spring: true,
+            damper: true,
+            friction: true,
+            inertia: true,
+            sine: true,
+            square: true,
+            triangle: true,
+            sawtooth_up: true,
+            sawtooth_down: true,
+        }
+    }
+}
+
+impl EffectSwitches {
+    /// Interrupteur d'un type d'effet (numérotation vJoy 1 à 11).
+    pub fn get_mut(&mut self, kind: u32) -> Option<&mut bool> {
+        use crate::vjoy::*;
+        Some(match kind {
+            ET_CONST => &mut self.constant,
+            ET_RAMP => &mut self.ramp,
+            ET_SQUARE => &mut self.square,
+            ET_SINE => &mut self.sine,
+            ET_TRIANGLE => &mut self.triangle,
+            ET_SAW_UP => &mut self.sawtooth_up,
+            ET_SAW_DOWN => &mut self.sawtooth_down,
+            ET_SPRING => &mut self.spring,
+            ET_DAMPER => &mut self.damper,
+            ET_INERTIA => &mut self.inertia,
+            ET_FRICTION => &mut self.friction,
+            _ => return None,
+        })
+    }
+
+    pub fn allows(&self, kind: u32) -> bool {
+        let mut copy = *self;
+        copy.get_mut(kind).map(|b| *b).unwrap_or(true)
+    }
+}
+
 /// Tous les réglages d'un profil. Valeurs par défaut : celles validées en conduite
 /// le 3 décembre 2026 dans LibreCorsa.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39,9 +100,13 @@ pub struct Settings {
     pub keep_autocenter: bool,
     /// Renvoyer la relance d'un effet si le volant ne l'a pas confirmée (paquet perdu en radio).
     pub confirm_refresh: bool,
-    /// Transmettre la force constante et la rampe.
+    /// Effets transmis, un par un.
+    pub effects: EffectSwitches,
+    /// Anciens interrupteurs généraux (force constante + rampe, conditions), repris dans
+    /// `effects` au chargement puis plus enregistrés.
+    #[serde(skip_serializing)]
     pub constant_enabled: bool,
-    /// Transmettre les effets de condition (ressort, amortisseur, friction, inertie).
+    #[serde(skip_serializing)]
     pub conditions_enabled: bool,
     /// Gains par effet de condition, 0 à 2.
     pub spring_gain: f32,
@@ -108,6 +173,7 @@ impl Default for Settings {
             invert: false,
             keep_autocenter: false,
             confirm_refresh: false,
+            effects: EffectSwitches::default(),
             constant_enabled: true,
             conditions_enabled: true,
             spring_gain: 1.0,
@@ -165,6 +231,16 @@ impl Settings {
 
     /// Ramène chaque valeur dans sa plage (fichier modifié à la main, profil ancien).
     pub fn sanitized(mut self) -> Self {
+        if !self.constant_enabled {
+            self.effects.constant = false;
+            self.effects.ramp = false;
+            self.constant_enabled = true;
+        }
+        if !self.conditions_enabled {
+            let e = &mut self.effects;
+            (e.spring, e.damper, e.friction, e.inertia) = (false, false, false, false);
+            self.conditions_enabled = true;
+        }
         self.max_force = self.max_force.clamp(1, 127);
         self.min_force = self.min_force.min(40);
         self.slew = self.slew.clamp(0.0, 100_000.0);
@@ -288,6 +364,15 @@ mod tests {
         // Un profil ancien sans certains champs prend leurs valeurs par défaut.
         let old: Config = toml::from_str("active_profile = \"a\"\n[profiles.a]\nmax_force = 200\n").unwrap();
         assert_eq!(old.active().sanitized().max_force, 127);
-        assert!(old.active().constant_enabled);
+        assert!(old.active().effects.constant);
+    }
+
+    #[test]
+    fn old_master_switches_carry_over() {
+        let old: Config = toml::from_str("active_profile = \"a\"\n[profiles.a]\nconstant_enabled = false\nconditions_enabled = false\n").unwrap();
+        let s = old.active().sanitized();
+        assert!(!s.effects.constant && !s.effects.ramp && !s.effects.spring && !s.effects.inertia);
+        assert!(s.effects.sine);
+        assert!(!toml::to_string(&s).unwrap().contains("constant_enabled"));
     }
 }

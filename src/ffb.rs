@@ -310,9 +310,9 @@ impl GameFfb {
             return t;
         }
         let strength = s.max_force as f32 / 127.0;
-        for e in self.effects.values().filter(|e| e.playing) {
+        for e in self.effects.values().filter(|e| e.playing && s.effects.allows(e.kind)) {
             match e.kind {
-                vjoy::ET_CONST | vjoy::ET_RAMP if s.constant_enabled => t.force += e.force(now),
+                vjoy::ET_CONST | vjoy::ET_RAMP => t.force += e.force(now),
                 k if vjoy::is_periodic(k) => {
                     let freq = e.frequency();
                     if s.periodic_steering && freq > 0.0 && freq <= s.periodic_steering_max_hz {
@@ -331,7 +331,7 @@ impl GameFfb {
         t.force = (sign * t.force * self.device_gain).clamp(-1.0, 1.0);
         t.periodic_force = (sign * t.periodic_force * self.device_gain).clamp(-1.0, 1.0);
 
-        if s.conditions_enabled {
+        {
             for (slot, &(kind, _)) in CONDITION_TYPES.iter().enumerate() {
                 let type_gain = match kind {
                     vjoy::ET_SPRING => s.spring_gain,
@@ -340,6 +340,9 @@ impl GameFfb {
                     _ => s.inertia_gain,
                 };
                 let mut acc: Option<ConditionF> = None;
+                if !s.effects.allows(kind) {
+                    continue;
+                }
                 for e in self.effects.values().filter(|e| e.playing && e.kind == kind) {
                     let Some(c) = e.condition else { continue };
                     let g = e.gain * self.device_gain * type_gain * strength;
@@ -1046,5 +1049,21 @@ mod tests {
             d.tick(t, &g.targets(t, &s), true, &s, &mut out);
         }
         assert_eq!(d.swap_resends, 3);
+    }
+
+    #[test]
+    fn a_turned_off_effect_is_ignored() {
+        let mut s = Settings { max_force: 127, slew: 0.0, ..Default::default() };
+        let t = Instant::now();
+        let mut g = constant_game(-5000);
+        assert!(g.targets(t, &s).force > 0.4);
+        s.effects.constant = false;
+        assert_eq!(g.targets(t, &s).force, 0.0);
+        let mut g = periodic_game(vjoy::ET_SINE, 500, 5000, t);
+        let t1 = t + Duration::from_millis(125);
+        s.effects.sine = false;
+        let tg = g.targets(t1, &s);
+        assert_eq!(tg.periodic_force, 0.0);
+        assert!(tg.periodic.is_empty());
     }
 }
