@@ -1,0 +1,21 @@
+[package]
+name = "x360wheel-ffb-oem"
+version = "0.1.0"
+edition = "2024"
+description = "Pilote d'effets DirectInput (OEM) du G920 virtuel, et file en mémoire partagée vers l'application"
+
+[lib]
+name = "x360wheel_ffb_oem"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_System_SystemInformation",
+    "Win32_System_LibraryLoader",
+    "Win32_Devices_HumanInterfaceDevice",
+] }
