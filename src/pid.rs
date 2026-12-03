@@ -273,7 +273,7 @@ impl PidDevice {
                     index: idx,
                     kind,
                     gain,
-                    duration_ms: (duration != 0 && duration < 0x7fff).then_some(duration as u16),
+                    duration_ms: (duration != 0 && duration < 0x7fff).then_some(duration as u32),
                     direction_x,
                 }]
             }

@@ -79,6 +79,9 @@ pub struct Engine {
     running: AtomicBool,
     stop: Arc<AtomicBool>,
     tick_thread: Mutex<Option<JoinHandle<()>>>,
+    /// Pilote d'effets OEM du G920 virtuel : file lue, et inscription dans Windows.
+    oem: Mutex<Option<crate::oem::Host>>,
+    oem_registered: AtomicBool,
     t0: Instant,
     pub last_error: Mutex<Option<String>>,
 }
@@ -95,6 +98,8 @@ impl Engine {
             running: AtomicBool::new(false),
             stop: Arc::new(AtomicBool::new(false)),
             tick_thread: Mutex::new(None),
+            oem: Mutex::new(None),
+            oem_registered: AtomicBool::new(false),
             t0: Instant::now(),
             last_error: Mutex::new(None),
         })
@@ -122,6 +127,10 @@ impl Engine {
                 };
                 drop(old);
             }
+        }
+        if changed_device && self.is_running() {
+            self.close_oem();
+            self.open_oem();
         }
         if changed_device {
             // Autre périphérique de jeu : on ferme l'actuel, le nouveau s'ouvre au prochain rapport.
@@ -186,6 +195,7 @@ impl Engine {
         ));
         *self.receiver.lock().unwrap() = Some(rx);
 
+        self.open_oem();
         self.stop.store(false, Ordering::SeqCst);
         self.running.store(true, Ordering::SeqCst);
         // Le périphérique de jeu du joueur 1 existe dès le démarrage (au neutre), même si le
@@ -214,6 +224,7 @@ impl Engine {
         if let Some(t) = self.tick_thread.lock().unwrap().take() {
             let _ = t.join();
         }
+        self.close_oem();
         let rx = self.receiver.lock().unwrap().take();
         for (n, slot) in self.slots.iter().enumerate() {
             let mut out = Vec::new();
@@ -233,6 +244,41 @@ impl Engine {
         drop(rx);
         self.running.store(false, Ordering::SeqCst);
         journal::push(crate::tr!("Bridge stopped", "Pont arrêté"));
+    }
+
+    /// Mode G920 : inscrit le pilote d'effets OEM et ouvre sa file.
+    fn open_oem(&self) {
+        if self.settings.lock().unwrap().virtual_device != gamedev::Kind::G920 {
+            return;
+        }
+        match crate::oemreg::begin() {
+            Ok(_) => self.oem_registered.store(true, Ordering::SeqCst),
+            Err(e) => journal::push(e),
+        }
+        match crate::oem::Host::open() {
+            Ok(h) => *self.oem.lock().unwrap() = Some(h),
+            Err(e) => journal::push(crate::trf!("G920 force feedback queue unavailable: {e}", "File du retour de force G920 indisponible : {e}")),
+        }
+    }
+
+    fn close_oem(&self) {
+        drop(self.oem.lock().unwrap().take());
+        if self.oem_registered.swap(false, Ordering::SeqCst) {
+            crate::oemreg::end();
+        }
+    }
+
+    /// Effets envoyés par les jeux au pilote OEM depuis le dernier passage.
+    fn poll_oem(&self, auto_start: bool, now: Instant) {
+        let msgs = match self.oem.lock().unwrap().as_mut() {
+            Some(h) => h.poll(auto_start, 0),
+            None => return,
+        };
+        for (slot, p) in msgs {
+            if slot < SLOTS {
+                self.slots[slot].lock().unwrap().game.handle(p, now);
+            }
+        }
     }
 
     fn write(&self, slot: usize, packets: &[Packet]) {
@@ -429,6 +475,7 @@ impl Engine {
         while !self.stop.load(Ordering::SeqCst) {
             let now = Instant::now();
             let settings = self.settings.lock().unwrap().clone();
+            self.poll_oem(settings.oem_auto_start, now);
             for slot in 0..SLOTS {
                 let mut out = Vec::new();
                 {
@@ -527,7 +574,7 @@ impl Engine {
         self.inject(
             slot,
             &[
-                Ffb::Effect { index: TEST_INDEX, kind: vjoy::ET_CONST, gain: 255, duration_ms: Some((secs * 1000.0) as u16), direction_x: 1.0 },
+                Ffb::Effect { index: TEST_INDEX, kind: vjoy::ET_CONST, gain: 255, duration_ms: Some((secs * 1000.0) as u32), direction_x: 1.0 },
                 Ffb::Constant { index: TEST_INDEX, magnitude: m },
                 Ffb::Op { index: TEST_INDEX, op: vjoy::EFF_START },
             ],
@@ -542,7 +589,7 @@ impl Engine {
         self.inject(
             slot,
             &[
-                Ffb::Effect { index, kind, gain: 255, duration_ms: Some((secs * 1000.0) as u16), direction_x: 1.0 },
+                Ffb::Effect { index, kind, gain: 255, duration_ms: Some((secs * 1000.0) as u32), direction_x: 1.0 },
                 Ffb::Condition { index, is_y: false, center: 0, pos_coeff: c, neg_coeff: c, pos_sat: 10000, neg_sat: 10000, deadband: 0 },
                 Ffb::Op { index, op: vjoy::EFF_START },
             ],
@@ -557,7 +604,7 @@ impl Engine {
         self.inject(
             slot,
             &[
-                Ffb::Effect { index, kind, gain: 255, duration_ms: Some((secs * 1000.0) as u16), direction_x: 1.0 },
+                Ffb::Effect { index, kind, gain: 255, duration_ms: Some((secs * 1000.0) as u32), direction_x: 1.0 },
                 Ffb::Period { index, magnitude: (percent.clamp(0.0, 100.0) * 100.0) as i32, offset: 0, period_ms: (1000.0 / hz.max(0.1)) as u32, phase: 0 },
                 Ffb::Op { index, op: vjoy::EFF_START },
             ],
@@ -572,7 +619,7 @@ impl Engine {
         self.inject(
             slot,
             &[
-                Ffb::Effect { index: TEST_INDEX, kind: vjoy::ET_RAMP, gain: 255, duration_ms: Some((secs * 1000.0) as u16), direction_x: 1.0 },
+                Ffb::Effect { index: TEST_INDEX, kind: vjoy::ET_RAMP, gain: 255, duration_ms: Some((secs * 1000.0) as u32), direction_x: 1.0 },
                 // Convention DirectInput : positif = gauche.
                 Ffb::Ramp { index: TEST_INDEX, start: m, end: -m },
                 Ffb::Op { index: TEST_INDEX, op: vjoy::EFF_START },

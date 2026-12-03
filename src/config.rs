@@ -100,6 +100,8 @@ pub struct Settings {
     pub keep_autocenter: bool,
     /// Renvoyer la relance d'un effet si le volant ne l'a pas confirmée (paquet perdu en radio).
     pub confirm_refresh: bool,
+    /// G920 virtuel : démarrer les effets que le jeu règle sans jamais demander de les jouer.
+    pub oem_auto_start: bool,
     /// Effets transmis, un par un.
     pub effects: EffectSwitches,
     /// Anciens interrupteurs généraux (force constante + rampe, conditions), repris dans
@@ -173,6 +175,7 @@ impl Default for Settings {
             invert: false,
             keep_autocenter: false,
             confirm_refresh: false,
+            oem_auto_start: true,
             effects: EffectSwitches::default(),
             constant_enabled: true,
             conditions_enabled: true,

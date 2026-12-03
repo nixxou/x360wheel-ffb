@@ -218,7 +218,7 @@ pub fn signed16(v: i32) -> i32 {
 /// Paquet de retour de force décodé.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ffb {
-    Effect { index: u8, kind: u32, gain: u8, duration_ms: Option<u16>, direction_x: f32 },
+    Effect { index: u8, kind: u32, gain: u8, duration_ms: Option<u32>, direction_x: f32 },
     Constant { index: u8, magnitude: i32 },
     Ramp { index: u8, start: i32, end: i32 },
     Condition { index: u8, is_y: bool, center: i32, pos_coeff: i32, neg_coeff: i32, pos_sat: i32, neg_sat: i32, deadband: i32 },
@@ -391,7 +391,7 @@ impl VJoy {
                         index: r.index,
                         kind: r.effect_type,
                         gain: r.gain,
-                        duration_ms: (r.duration != 0xffff && r.duration != 0).then_some(r.duration),
+                        duration_ms: (r.duration != 0xffff && r.duration != 0).then_some(r.duration as u32),
                         direction_x: direction_x(&r),
                     }
                 }

@@ -5,8 +5,11 @@ edition = "2024"
 
 [workspace]
 members = ["oem"]
+# La DLL du pilote (oem) est construite avec l'application.
+default-members = [".", "oem"]
 
 [dependencies]
+x360wheel-ffb-oem = { path = "oem" }
 dirs = "7.0.0"
 eframe = "0.38.0"
 egui_plot = "0.39.0"

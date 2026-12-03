@@ -297,7 +297,7 @@ impl Hidpp {
         self.slots[slot as usize] = Some(kind);
         let index = INDEX_BASE + slot;
         let duration = ube16(p, 2);
-        let duration_ms = (duration != 0 && duration != 0xFFFF).then_some(duration);
+        let duration_ms = (duration != 0 && duration != 0xFFFF).then_some(duration as u32);
         // Enveloppe HID++ : niveau sur 8 bits (niveau Linux >> 7), durée en ms sur 16 bits.
         let envelope = |at: usize| Ffb::Envelope {
             index,

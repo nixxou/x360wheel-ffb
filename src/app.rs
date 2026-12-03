@@ -974,6 +974,13 @@ impl App {
                     .on_hover_text(tr!("Turn on if the wheel pulls the wrong way in a game.", "À activer si le volant tire du mauvais côté dans un jeu."));
                 ui.checkbox(&mut s.keep_autocenter, tr!("Keep the wheel's auto-centering", "Garder l'autocentrage du volant"))
                     .on_hover_text(tr!("By default it is turned off while the game has effects: the game centers the wheel.", "Par défaut, il est coupé tant que le jeu a des effets : c'est le jeu qui centre le volant."));
+                tagged(ui, G920, active, |ui| {
+                    ui.checkbox(&mut s.oem_auto_start, tr!("Start effects the game only configures", "Démarrer les effets que le jeu règle sans les lancer"))
+                        .on_hover_text(tr!(
+                            "Some games never ask to play an effect: they only keep sending its values (NFS Unbound), or recreate it every frame (Forza). With this on, conditions play as soon as they are created and other effects as soon as they get a non-zero value, except the very first ones a game creates at startup.",
+                            "Certains jeux ne demandent jamais de jouer un effet : ils se contentent d'envoyer ses valeurs (NFS Unbound), ou le recréent à chaque image (Forza). Avec cette option, les conditions jouent dès leur création et les autres effets dès qu'ils reçoivent une valeur non nulle, sauf les tout premiers créés au démarrage du jeu."
+                        ))
+                });
                 ui.checkbox(&mut s.confirm_refresh, tr!("Resend unconfirmed effect refreshes", "Renvoyer les relances d'effet non confirmées"))
                     .on_hover_text(tr!(
                         "Every 2 s the application refreshes the playing effects so that they do not end. If the wheel does not confirm a refresh (packet lost over the radio), it is sent again, up to 3 times. Without it, a lost refresh can drop the force for up to 2 s.",

@@ -18,6 +18,8 @@ mod system;
 mod vjoy;
 mod winuhid;
 mod winusb;
+mod oem;
+mod oemreg;
 mod xinput;
 mod rootdrv;
 mod vigempkg;
@@ -67,6 +69,10 @@ fn main() -> eframe::Result<()> {
     }
     journal::init();
     journal::push(format!("x360wheel-ffb {}", env!("CARGO_PKG_VERSION")));
+    if system::is_elevated() {
+        // Pilote G920 resté inscrit après un plantage : réglages d'origine restaurés.
+        oemreg::end();
+    }
     let (config, load_error) = config::Config::load();
     i18n::set(config.language);
     let engine = engine::Engine::new(config.active());
