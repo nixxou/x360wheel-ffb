@@ -1,4 +1,4 @@
-# Compile WinUHid (sous-module third_party/WinUHid) : pilote UMDF et DLL.
+﻿# Compile WinUHid (sous-module third_party/WinUHid) : pilote UMDF et DLL.
 #
 # Prérequis : Visual Studio 2022 (C++) avec les outils de pilote, et un WDK.
 # Testé le 3 décembre 2026 avec le WDK 10.0.19041 (prévu pour VS 2019) :

@@ -54,9 +54,18 @@ sans réponse, le rapport variable de l'application reste la solution.
 2. **WinUHid** : compiler le pilote et la DLL — **fait** : sous-module `third_party/WinUHid`
    (commit `d6cebbe`), script `tools/build-winuhid.ps1`, fichiers dans `build/winuhid/`
    (`WinUHidDriver.dll`, `.inf`, `.cat` signé par le certificat de test du WDK, `WinUHid.dll`).
-   Reste : installation et désinstallation depuis la page d'accueil (certificat de test ajouté
-   aux autorités de confiance de la machine, mode test activé le temps de l'installation, puis
-   désactivé ; Secure Boot doit être désactivé pendant l'installation).
+   Installation : **faite et vérifiée** le 3 décembre 2026 avec `tools/install-winuhid.ps1`
+   (certificat de test du WDK ajouté aux magasins Root et TrustedPublisher de la machine,
+   périphérique racine `Root\WinUHid` créé par SetupAPI, pilote installé, état OK, sans
+   redémarrage). `experiments/winuhid_smoke_test.py` crée une manette virtuelle de test :
+   Windows la voit comme « HID-compliant game controller ». Désinstallation :
+   `tools/uninstall-winuhid.ps1`. Reste à intégrer ces scripts à la page d'accueil.
+
+   **Droits administrateur obligatoires** : l'INF de WinUHid réserve l'accès au pilote aux
+   administrateurs (`D:P(A;;GA;;;BA)(A;;GA;;;SY)(A;;GA;;;UD)`), ce qui est voulu (un programme
+   capable de créer des périphériques HID pourrait simuler clavier et souris). En mode G920
+   virtuel, l'application doit donc être lancée en administrateur (relance proposée par
+   l'application).
 3. **Descripteur** : commandes d'un G920 (direction 16 bits, pédales, boutons, croix) + collection
    PID calquée sur celle de vJoy (types d'effets : constante, rampe, périodiques, conditions).
 4. **Décodage PID** dans l'application : rapports de sortie et « features » → les mêmes paquets
