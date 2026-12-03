@@ -85,6 +85,10 @@ pub struct Settings {
 
     // --- Périphérique vu par les jeux ---
     pub virtual_device: crate::gamedev::Kind,
+    /// Présenter aussi le volant comme une manette XInput (ViGEmBus), en plus du périphérique de jeu.
+    pub xinput_pad: bool,
+    /// Vibration demandée par le jeu à la manette XInput rendue au volant.
+    pub xinput_rumble: bool,
 }
 
 impl Default for Settings {
@@ -118,6 +122,8 @@ impl Default for Settings {
             pedal_deadzone: 0.0,
             button_layout: ButtonLayout::G920,
             virtual_device: crate::gamedev::Kind::Vjoy,
+            xinput_pad: false,
+            xinput_rumble: true,
         }
     }
 }

@@ -300,6 +300,8 @@ pub struct Targets {
     pub conditions: [Option<ConditionBytes>; 4],
     /// Effets périodiques : (fréquence Hz, amplitude 0-1).
     pub periodic: Vec<(f32, f32)>,
+    /// Vibration demandée à la manette XInput : (moteur grave, moteur aigu), 0-1.
+    pub xinput_rumble: (f32, f32),
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -496,6 +498,10 @@ impl WheelDriver {
             }
         }
         self.last_wanted = wanted;
+        // Vibration de la manette XInput : une seule commande de vibration va au volant, on garde
+        // la plus forte des deux sources pour chaque moteur.
+        low = low.max(t.xinput_rumble.0);
+        high = high.max(t.xinput_rumble.1);
         let g = s.rumble_gain * 255.0;
         let rumble = ((high * g).round().clamp(0.0, 255.0) as u8, (low * g).round().clamp(0.0, 255.0) as u8);
         if rumble != self.rumble_sent {
@@ -661,5 +667,24 @@ mod tests {
         let mut out = Vec::new();
         d.tick(t, &g.targets(t, &s), true, &s, &mut out);
         assert_eq!(d.rumble, (128, 0));
+    }
+
+    #[test]
+    fn xinput_rumble_merges_with_effect_rumble() {
+        // Effet périodique : aigu 50 %. Manette XInput : grave 25 %, aigu 20 %.
+        // Une seule commande, la plus forte par moteur : aigu 50 %, grave 25 %.
+        let s = Settings { periodic_rumble: true, ..Default::default() };
+        let t = Instant::now();
+        let mut g = GameFfb::default();
+        g.handle(Ffb::Effect { index: 2, kind: 4, gain: 255, duration_ms: None, direction_x: 1.0 }, t);
+        g.handle(Ffb::Period { index: 2, magnitude: 5000, offset: 0, period_ms: 16 }, t);
+        g.handle(Ffb::Op { index: 2, op: vjoy::EFF_START }, t);
+        let mut targets = g.targets(t, &s);
+        targets.xinput_rumble = (0.25, 0.2);
+        let mut d = WheelDriver::default();
+        let mut out = Vec::new();
+        d.tick(t, &targets, true, &s, &mut out);
+        assert_eq!(d.rumble, (128, 64));
+        assert_eq!(out.iter().filter(|p| p[4] == 0x00 && p[1] == 0x01).count(), 1);
     }
 }

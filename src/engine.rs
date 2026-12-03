@@ -40,6 +40,9 @@ struct SlotRt {
     driver: WheelDriver,
     device: Option<Box<dyn gamedev::GameDevice>>,
     device_status: String,
+    /// Manette XInput en plus (option), et son état ou l'erreur rencontrée.
+    xpad: Option<crate::xinput::Pad>,
+    xpad_status: String,
     history: VecDeque<Sample>,
     rumble_override: Option<((f32, f32), Instant)>,
     last_buttons: u16,
@@ -63,6 +66,7 @@ pub struct SlotView {
     pub device_gain: f32,
     pub conditions_playing: Vec<&'static str>,
     pub device_status: String,
+    pub xpad_status: String,
     pub history: Vec<Sample>,
 }
 
@@ -101,12 +105,23 @@ impl Engine {
 
     /// Les réglages s'appliquent immédiatement, même pendant un jeu.
     pub fn set_settings(&self, s: Settings) {
-        let changed_device = {
+        let (changed_device, changed_xpad) = {
             let mut cur = self.settings.lock().unwrap();
-            let changed = cur.virtual_device != s.virtual_device;
+            let changed = (cur.virtual_device != s.virtual_device, cur.xinput_pad != s.xinput_pad);
             *cur = s;
             changed
         };
+        if changed_xpad {
+            // Manette XInput ajoutée au prochain rapport, ou retirée maintenant.
+            for slot in &self.slots {
+                let old = {
+                    let mut s = slot.lock().unwrap();
+                    s.xpad_status.clear();
+                    s.xpad.take()
+                };
+                drop(old);
+            }
+        }
         if changed_device {
             // Autre périphérique de jeu : on ferme l'actuel, le nouveau s'ouvre au prochain rapport.
             for slot in &self.slots {
@@ -267,6 +282,9 @@ impl Engine {
                     if let Some(d) = &s.device {
                         d.reset();
                     }
+                    if let Some(p) = &s.xpad {
+                        p.reset();
+                    }
                 }
                 Incoming::State(state) => {
                     s.state = state;
@@ -299,10 +317,7 @@ impl Engine {
     }
 
     fn feed_game_device(&self, slot: usize, s: &mut SlotRt, cfg: &Settings) {
-        if s.device.is_none() {
-            if !s.device_status.is_empty() {
-                return; // déjà essayé
-            }
+        if s.device.is_none() && s.device_status.is_empty() {
             let me = self.me.clone();
             let sink: gamedev::FfbSink = Arc::new(move |p| {
                 if let Some(engine) = me.upgrade() {
@@ -318,11 +333,24 @@ impl Engine {
                 Err(e) => {
                     journal::push(crate::trf!("P{}: not mirrored ({e})", "J{} : pas de recopie ({e})", slot + 1));
                     s.device_status = e;
-                    return;
                 }
             }
         }
-        let Some(dev) = &s.device else { return };
+        if cfg.xinput_pad && s.xpad.is_none() && s.xpad_status.is_empty() {
+            match crate::xinput::Pad::open(slot) {
+                Ok(p) => {
+                    s.xpad_status = p.description();
+                    s.xpad = Some(p);
+                }
+                Err(e) => {
+                    journal::push(crate::trf!("P{}: no XInput controller ({e})", "J{} : pas de manette XInput ({e})", slot + 1));
+                    s.xpad_status = e;
+                }
+            }
+        }
+        if s.device.is_none() && s.xpad.is_none() {
+            return;
+        }
         let st = s.state;
         let dz = |v: u8| ((v as f32 / 255.0 - cfg.pedal_deadzone) / (1.0 - cfg.pedal_deadzone)).clamp(0.0, 1.0);
         let mut out = gamedev::Output {
@@ -379,7 +407,12 @@ impl Engine {
         } else {
             -1
         };
-        dev.send(&out);
+        if let Some(dev) = &s.device {
+            dev.send(&out);
+        }
+        if let Some(p) = &s.xpad {
+            p.send(&out);
+        }
     }
 
     /// Effet envoyé par le jeu au périphérique du volant `slot`.
@@ -402,6 +435,11 @@ impl Engine {
                         continue;
                     }
                     let mut targets: Targets = s.game.targets(now, &settings);
+                    if settings.xinput_rumble {
+                        if let Some(p) = &s.xpad {
+                            targets.xinput_rumble = p.rumble();
+                        }
+                    }
                     if let Some((r, until)) = s.rumble_override {
                         if now < until {
                             // Essai de vibration : envoyé tel quel, indépendamment des options.
@@ -460,6 +498,7 @@ impl Engine {
             device_gain: s.game.device_gain,
             conditions_playing: s.driver.conditions_playing(),
             device_status: s.device_status.clone(),
+            xpad_status: s.xpad_status.clone(),
             history: s.history.iter().copied().collect(),
         }
     }

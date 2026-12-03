@@ -18,6 +18,9 @@ mod system;
 mod vjoy;
 mod winuhid;
 mod winusb;
+mod xinput;
+mod rootdrv;
+mod vigempkg;
 mod vjoypkg;
 
 use eframe::egui;
@@ -40,6 +43,8 @@ fn run_cli(arg: &str) -> Option<i32> {
         }
         "--uninstall-vjoy" => setup::uninstall_vjoy_elevated(false),
         "--uninstall-vjoy-all" => setup::uninstall_vjoy_elevated(true),
+        "--install-vigem" => vigempkg::install(),
+        "--uninstall-vigem" => vigempkg::uninstall(),
         _ => return None,
     };
     let (code, text) = match result {

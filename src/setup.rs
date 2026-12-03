@@ -53,6 +53,8 @@ pub enum Action {
     EnableTestMode,
     DisableTestMode,
     UninstallWinUhid,
+    InstallVigem,
+    UninstallVigem,
 }
 
 impl Action {
@@ -69,6 +71,8 @@ impl Action {
             Action::EnableTestMode => tr!("Turn on Windows test mode", "Activer le mode test de Windows"),
             Action::DisableTestMode => tr!("Turn off Windows test mode", "Désactiver le mode test de Windows"),
             Action::UninstallWinUhid => tr!("Uninstall WinUHid", "Désinstaller WinUHid"),
+            Action::InstallVigem => tr!("Install ViGEmBus", "Installer ViGEmBus"),
+            Action::UninstallVigem => tr!("Uninstall ViGEmBus", "Désinstaller ViGEmBus"),
         }
     }
 
@@ -133,12 +137,22 @@ impl Action {
                 "Retirer le périphérique WinUHid, son pilote et son certificat de test. Le mode test n'est pas modifié. Demande les droits administrateur."
             )
             .to_string(),
+            Action::InstallVigem => tr!(
+                "Install the ViGEmBus driver shipped with this application (Nefarius, signed by Microsoft, unchanged). It creates the virtual Xbox 360 controllers. Nothing is downloaded. Requires administrator rights.",
+                "Installer le pilote ViGEmBus livré avec l'application (Nefarius, signé par Microsoft, non modifié). C'est lui qui crée les manettes Xbox 360 virtuelles. Rien n'est téléchargé. Demande les droits administrateur."
+            )
+            .to_string(),
+            Action::UninstallVigem => tr!(
+                "Remove the ViGEmBus driver. Other software may use it too (DS4Windows, BetterJoy, Steam Input tools, emulators…): they will no longer be able to create virtual controllers. Requires administrator rights.",
+                "Retirer le pilote ViGEmBus. D'autres logiciels l'utilisent peut-être aussi (DS4Windows, BetterJoy, outils de manettes, émulateurs…) : ils ne pourront plus créer de manettes virtuelles. Demande les droits administrateur."
+            )
+            .to_string(),
         }
     }
 
     /// L'action a besoin que le pont soit arrêté (récepteur ou vJoy libérés).
     pub fn needs_bridge_stopped(self) -> bool {
-        !matches!(self, Action::InstallWinUsb | Action::OpenZadig | Action::InstallVjoy | Action::InstallWinUhid | Action::EnableTestMode | Action::DisableTestMode)
+        !matches!(self, Action::InstallWinUsb | Action::OpenZadig | Action::InstallVjoy | Action::InstallWinUhid | Action::EnableTestMode | Action::DisableTestMode | Action::InstallVigem)
     }
 
     pub fn run(self) -> Result<String, String> {
@@ -154,8 +168,23 @@ impl Action {
             Action::UninstallWinUhid => winuhid_script("tools/uninstall-winuhid.ps1"),
             Action::EnableTestMode => test_mode(true),
             Action::DisableTestMode => test_mode(false),
+            Action::InstallVigem => run_self_elevated("--install-vigem"),
+            Action::UninstallVigem => run_self_elevated("--uninstall-vigem"),
         }
     }
+}
+
+/// Relance l'application en administrateur avec `arg` (voir main.rs) et rend son compte rendu.
+fn run_self_elevated(arg: &str) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let result = system::work_dir()?.join(crate::CLI_RESULT_FILE);
+    let _ = std::fs::remove_file(&result);
+    let code = system::run_elevated(&exe, arg, false)?;
+    let text = std::fs::read_to_string(&result).unwrap_or_default();
+    if code != 0 {
+        return Err(text);
+    }
+    Ok(text)
 }
 
 fn winuhid_script(relative: &str) -> Result<String, String> {

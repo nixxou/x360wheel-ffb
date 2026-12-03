@@ -854,6 +854,8 @@ impl App {
                 }
             });
             let s = &mut self.edit;
+            let busy = self.task.is_some();
+            let mut action = None;
             ui.collapsing(RichText::new(tr!("Device seen by games", "Périphérique vu par les jeux")).strong(), |ui| {
                 for kind in [crate::gamedev::Kind::Vjoy, crate::gamedev::Kind::G920] {
                     let text = if kind.available() {
@@ -869,7 +871,38 @@ impl App {
                     "vJoy: a generic virtual wheel, works with most DirectInput games. Virtual G920: recognized as a Logitech wheel by recent games (plan: docs/virtual-g920.md). The wireless receiver setup is the same for both.",
                     "vJoy : volant virtuel générique, fonctionne avec la plupart des jeux DirectInput. G920 virtuel : reconnu comme un volant Logitech par les jeux récents (plan : docs/virtual-g920.md). Le récepteur sans fil se règle de la même façon dans les deux cas."
                 )).weak());
+                ui.separator();
+                ui.checkbox(&mut s.xinput_pad, tr!("Also show the wheel as an XInput controller", "Présenter aussi le volant comme une manette XInput"));
+                ui.label(RichText::new(tr!(
+                    "In addition to the device above: an Xbox 360 controller with the wheel's original layout (steering on the left stick, throttle on the right trigger, brake on the left trigger). For games that only take XInput: bind the controls there, and the force feedback to the device above. Needs the ViGEmBus driver. It is seen as a gamepad, not as a wheel.",
+                    "En plus du périphérique ci-dessus : une manette Xbox 360 avec la disposition d'origine du volant (direction sur le stick gauche, accélérateur sur la gâchette droite, frein sur la gâchette gauche). Pour les jeux qui ne prennent que l'XInput : y régler les commandes, et le retour de force sur le périphérique ci-dessus. Nécessite le pilote ViGEmBus. Elle est vue comme une manette, pas comme un volant."
+                )).weak());
+                ui.add_enabled_ui(s.xinput_pad, |ui| {
+                    ui.checkbox(&mut s.xinput_rumble, tr!("Pass the controller's vibration to the wheel", "Transmettre la vibration de la manette au volant"))
+                        .on_hover_text(tr!(
+                            "Vibration the game sends to the XInput controller plays on the wheel's rumble motors, combined with the force feedback vibration (the stronger of the two, motor by motor). Turn off if the game already gives force feedback through the device above and you don't want both.",
+                            "La vibration que le jeu envoie à la manette XInput passe dans les moteurs de vibration du volant, combinée avec la vibration du retour de force (la plus forte des deux, moteur par moteur). À couper si le jeu donne déjà le retour de force par le périphérique ci-dessus et que vous ne voulez pas les deux."
+                        ));
+                });
+                ui.horizontal(|ui| {
+                    if crate::xinput::available() {
+                        ui.label(RichText::new(tr!("✔ ViGEmBus installed", "✔ ViGEmBus installé")).color(egui::Color32::from_rgb(80, 180, 90)));
+                        if ui.add_enabled(!busy, egui::Button::new(Action::UninstallVigem.label())).clicked() {
+                            action = Some(Action::UninstallVigem);
+                        }
+                    } else {
+                        let color = if s.xinput_pad { egui::Color32::from_rgb(230, 150, 40) } else { ui.visuals().weak_text_color() };
+                        ui.label(RichText::new(tr!("○ ViGEmBus not installed", "○ ViGEmBus non installé")).color(color));
+                        if ui.add_enabled(!busy && crate::vigempkg::bundled_inf().is_some(), egui::Button::new(RichText::new(Action::InstallVigem.label()).strong())).clicked() {
+                            action = Some(Action::InstallVigem);
+                        }
+                    }
+                });
             });
+            if action.is_some() {
+                self.pending = action;
+            }
+            let s = &mut self.edit;
             ui.collapsing(RichText::new(tr!("Force feedback", "Retour de force")).strong(), |ui| {
                 ui.add(egui::Slider::new(&mut s.max_force, 1..=127).text(tr!("force at 100 % from the game", "force pour 100 % du jeu")))
                     .on_hover_text(tr!("Wheel force when the game asks for 100 %. 127 = the wheel's maximum.", "Force du volant quand le jeu demande 100 %. 127 = maximum du volant."));
@@ -1163,6 +1196,9 @@ fn wheel_card(ui: &mut egui::Ui, n: usize, v: &SlotView) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(player(n)).heading().strong());
         ui.label(&v.device_status);
+        if !v.xpad_status.is_empty() {
+            ui.label(format!("+ {}", v.xpad_status));
+        }
         ui.separator();
         let age = v.since_last_packet.map(|d| format!("{:.1} s", d.as_secs_f32())).unwrap_or("-".into());
         ui.label(trf!("{} reports, {} packets, last {age} ago", "{} rapports, {} paquets, dernier il y a {age}", v.reports, v.packets));

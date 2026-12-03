@@ -97,6 +97,13 @@ l'application à la place de l'installateur officiel. Copyright (c) 2017 Shaul E
 licence dans `third_party/vjoy/LICENSE.txt`. Les DLL d'exécution Visual C++ du même dossier
 sont les fichiers redistribuables de Microsoft.
 
+## ViGEmBus — licence BSD 3-Clause
+
+https://github.com/nefarius/ViGEmBus — paquet de pilote non modifié dans `third_party/vigembus`
+(signé par Microsoft), installé par l'application pour la manette XInput facultative.
+Copyright (c) 2016-2020, Nefarius Software Solutions e.U. ; licence dans
+`third_party/vigembus/LICENSE.txt`. Client : crate `vigem-client` (CasualX, licence MIT).
+
 ## Protocole du volant
 
 Les commandes du volant Xbox 360 proviennent des notes de rétro-ingénierie publiées par le
