@@ -172,36 +172,44 @@ pub struct Config<'a> {
 }
 
 unsafe extern "system" fn trampoline(ctx: *mut c_void, device: *mut c_void, event: *const EventHeader) {
-    // Une panique ne doit pas traverser la frontière avec WinUHid.
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let ctx = &*(ctx as *const Context);
-        let ev = &*event;
-        let kind = ev.kind;
-        let len = ev.data_length as usize;
-        let data_ptr = (event as *const u8).add(std::mem::size_of::<EventHeader>());
-        let mut handler = ctx.handler.lock().unwrap();
+    let ctx = unsafe { &*(ctx as *const Context) };
+    let ev = unsafe { &*event };
+    let kind = ev.kind;
+    let len = ev.data_length as usize;
+    let data_ptr = unsafe { (event as *const u8).add(std::mem::size_of::<EventHeader>()) };
+    // Le jeu attend la fin de chaque requête : elle est toujours terminée, même si son
+    // traitement panique (sinon le jeu reste bloqué). Une panique ne traverse pas la frontière.
+    let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut handler = ctx.handler.lock().unwrap_or_else(|e| e.into_inner());
         match kind {
-            EVENT_WRITE_REPORT | EVENT_SET_FEATURE => {
-                let data = std::slice::from_raw_parts(data_ptr, len);
-                let req = if kind == EVENT_WRITE_REPORT { Request::Write(data) } else { Request::SetFeature(data) };
-                match handler(req) {
-                    Reply::AckThenInput(input) => {
-                        (ctx.api.complete_write)(device, event, 1);
-                        (ctx.api.submit)(device, input.as_ptr() as *const c_void, input.len() as u32);
-                    }
-                    r => {
-                        let ok = matches!(r, Reply::Ack(true) | Reply::Data(_));
-                        (ctx.api.complete_write)(device, event, ok as i32);
-                    }
-                }
-            }
-            EVENT_GET_FEATURE => match handler(Request::GetFeature(ev.report_id)) {
-                Reply::Data(d) => (ctx.api.complete_read)(device, event, d.as_ptr() as *const c_void, d.len() as u32),
-                _ => (ctx.api.complete_read)(device, event, std::ptr::null(), 0),
-            },
-            _ => (ctx.api.complete_read)(device, event, std::ptr::null(), 0),
+            EVENT_WRITE_REPORT => Some(handler(Request::Write(unsafe { std::slice::from_raw_parts(data_ptr, len) }))),
+            EVENT_SET_FEATURE => Some(handler(Request::SetFeature(unsafe { std::slice::from_raw_parts(data_ptr, len) }))),
+            EVENT_GET_FEATURE => Some(handler(Request::GetFeature(ev.report_id))),
+            _ => None,
         }
     }));
+    let reply = match reply {
+        Ok(r) => r,
+        Err(e) => {
+            let msg = e.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| e.downcast_ref::<String>().cloned()).unwrap_or_default();
+            crate::journal::push(format!("[ERR] virtual device request failed (type {kind}): {msg}"));
+            Some(Reply::Ack(false))
+        }
+    };
+    unsafe {
+        match (kind, reply) {
+            (EVENT_WRITE_REPORT | EVENT_SET_FEATURE, Some(Reply::AckThenInput(input))) => {
+                (ctx.api.complete_write)(device, event, 1);
+                (ctx.api.submit)(device, input.as_ptr() as *const c_void, input.len() as u32);
+            }
+            (EVENT_WRITE_REPORT | EVENT_SET_FEATURE, r) => {
+                let ok = matches!(r, Some(Reply::Ack(true) | Reply::Data(_)));
+                (ctx.api.complete_write)(device, event, ok as i32);
+            }
+            (_, Some(Reply::Data(d))) => (ctx.api.complete_read)(device, event, d.as_ptr() as *const c_void, d.len() as u32),
+            _ => (ctx.api.complete_read)(device, event, std::ptr::null(), 0),
+        }
+    }
 }
 
 fn wide(s: &str) -> Vec<u16> {
