@@ -75,6 +75,17 @@ pub fn run_elevated_powershell(script: &str) -> Result<(u32, String), String> {
     Ok((code, out))
 }
 
+/// Corps d'un journal Start-Transcript, sans ses blocs d'en-tête et de fin (lignes « *** »).
+pub fn transcript_body(log: &str) -> String {
+    let parts: Vec<&str> = log.lines().collect();
+    let stars: Vec<usize> = parts.iter().enumerate().filter(|(_, l)| l.trim_start().starts_with("****")).map(|(i, _)| i).collect();
+    match (stars.get(1), stars.get(2)) {
+        (Some(&a), Some(&b)) => parts[a + 1..b].join("\n"),
+        (Some(&a), None) => parts[a + 1..].join("\n"),
+        _ => log.to_string(),
+    }
+}
+
 /// Dossier de travail de l'application (téléchargements, scripts).
 pub fn work_dir() -> Result<PathBuf, String> {
     let dir = dirs::data_local_dir().ok_or("LOCALAPPDATA ?")?.join("x360wheel-ffb");
@@ -150,6 +161,24 @@ pub fn test_signing_on() -> bool {
     hklm.open_subkey(r"SYSTEM\CurrentControlSet\Control")
         .and_then(|k| k.get_value::<String, _>("SystemStartOptions"))
         .is_ok_and(|o| o.to_ascii_uppercase().contains("TESTSIGNING"))
+}
+
+/// Secure Boot actif ? (il empêche d'activer le mode test).
+pub fn secure_boot_on() -> bool {
+    let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    hklm.open_subkey(r"SYSTEM\CurrentControlSet\Control\SecureBoot\State")
+        .and_then(|k| k.get_value::<u32, _>("UEFISecureBootEnabled"))
+        .is_ok_and(|v| v != 0)
+}
+
+/// Redémarre Windows tout de suite.
+pub fn restart_windows() -> Result<(), String> {
+    Command::new("shutdown.exe")
+        .args(["/r", "/t", "0"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Relance l'application avec les droits administrateur (sans attendre). L'appelant doit

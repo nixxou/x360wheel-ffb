@@ -45,6 +45,9 @@ pub struct App {
     task: Option<Task>,
     last_result: Option<(Action, Result<String, String>)>,
     zadig_steps: bool,
+    /// Un réglage attend le redémarrage de Windows : proposer de redémarrer.
+    restart_needed: bool,
+    restart_prompt: bool,
     test_slot: usize,
     test_percent: f32,
     test_secs: f32,
@@ -78,6 +81,8 @@ impl App {
             task: None,
             last_result: None,
             zadig_steps: false,
+            restart_needed: false,
+            restart_prompt: false,
             test_slot: 0,
             test_percent: 40.0,
             test_secs: 2.0,
@@ -151,6 +156,10 @@ impl App {
             match &result {
                 Ok(m) => journal::push(m.clone()),
                 Err(e) => journal::push(trf!("Failed: {e}", "Échec : {e}")),
+            }
+            if t.action.needs_restart() && result.is_ok() {
+                self.restart_needed = true;
+                self.restart_prompt = true;
             }
             self.last_result = Some((t.action, result));
             self.refresh();
@@ -552,9 +561,36 @@ impl App {
                 "Les jeux voient un Logitech G920 (046D:C262) avec retour de force. Il faut le pilote WinUHid, le mode test de Windows pendant son installation, et l'application lancée en administrateur. Pour revenir à vJoy : Réglages → Périphérique vu par les jeux."
             )).weak());
             requirement_list(ui, &g920_requirements(ov));
+            if self.restart_needed {
+                ui.horizontal(|ui| {
+                    ui.colored_label(ORANGE, tr!("Windows must restart for the test mode change.", "Windows doit redémarrer pour le changement de mode test."));
+                    if ui.button(tr!("Restart now…", "Redémarrer maintenant…")).clicked() {
+                        self.restart_prompt = true;
+                        self.last_result = Some((Action::EnableTestMode, Ok(String::new())));
+                    }
+                });
+            } else if !ov.winuhid_installed && !ov.test_signing && ov.secure_boot {
+                ui.colored_label(ORANGE, tr!(
+                    "Secure Boot is on, so Windows refuses test mode: turn Secure Boot off in the PC's UEFI/BIOS settings first.",
+                    "Secure Boot est actif, Windows refuse donc le mode test : désactivez d'abord Secure Boot dans les réglages UEFI/BIOS du PC."
+                ));
+            }
             ui.horizontal(|ui| {
+                // Mode test : à activer avant l'installation, désactivable ensuite.
+                if !ov.test_signing && !ov.winuhid_installed && !self.restart_needed
+                    && ui.add_enabled(!busy, egui::Button::new(RichText::new(Action::EnableTestMode.label()).strong())).clicked()
+                {
+                    self.pending = Some(Action::EnableTestMode);
+                }
+                if ov.test_signing && !self.restart_needed
+                    && ui.add_enabled(!busy, egui::Button::new(Action::DisableTestMode.label())).clicked()
+                {
+                    self.pending = Some(Action::DisableTestMode);
+                }
                 if ov.g920 == G920State::NotInstalled
-                    && ui.add_enabled(!busy, egui::Button::new(RichText::new(Action::InstallWinUhid.label()).strong())).clicked()
+                    && ui.add_enabled(!busy && ov.test_signing, egui::Button::new(RichText::new(Action::InstallWinUhid.label()).strong()))
+                        .on_disabled_hover_text(tr!("Turn on test mode and restart first", "Activez d'abord le mode test et redémarrez"))
+                        .clicked()
                 {
                     self.pending = Some(Action::InstallWinUhid);
                 }
@@ -620,6 +656,44 @@ impl App {
                 self.launch(action);
             } else if close || r.should_close() {
                 self.pending = None;
+            }
+            return;
+        }
+        if self.restart_prompt && self.last_result.as_ref().is_some_and(|(a, _)| a.needs_restart()) {
+            let msg = match &self.last_result {
+                Some((_, Ok(m))) => m.clone(),
+                _ => String::new(),
+            };
+            let mut now = false;
+            let mut later = false;
+            egui::Modal::new(egui::Id::unique("restart_prompt")).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.heading(tr!("Restart Windows?", "Redémarrer Windows ?"));
+                ui.add_space(4.0);
+                ui.label(format!("✔ {msg}"));
+                ui.label(tr!(
+                    "The change only applies after a restart. Save your work in other programs first.",
+                    "Le changement ne s'applique qu'après un redémarrage. Enregistrez d'abord votre travail dans les autres programmes."
+                ));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new(tr!("Restart now", "Redémarrer maintenant")).strong()).clicked() {
+                        now = true;
+                    }
+                    if ui.button(tr!("Later", "Plus tard")).clicked() {
+                        later = true;
+                    }
+                });
+            });
+            if now {
+                self.engine.stop();
+                if let Err(e) = crate::system::restart_windows() {
+                    self.flash(trf!("Restart failed: {e}", "Redémarrage impossible : {e}"));
+                }
+            }
+            if now || later {
+                self.restart_prompt = false;
+                self.last_result = None;
             }
             return;
         }

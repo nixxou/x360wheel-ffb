@@ -32,6 +32,8 @@ pub enum Action {
     UninstallVjoy,
     ConfigureVjoy1,
     InstallWinUhid,
+    EnableTestMode,
+    DisableTestMode,
     UninstallWinUhid,
 }
 
@@ -45,6 +47,8 @@ impl Action {
             Action::UninstallVjoy => tr!("Uninstall vJoy", "Désinstaller vJoy"),
             Action::ConfigureVjoy1 => tr!("Configure vJoy 1 automatically", "Configurer vJoy 1 automatiquement"),
             Action::InstallWinUhid => tr!("Install the WinUHid driver", "Installer le pilote WinUHid"),
+            Action::EnableTestMode => tr!("Turn on Windows test mode", "Activer le mode test de Windows"),
+            Action::DisableTestMode => tr!("Turn off Windows test mode", "Désactiver le mode test de Windows"),
             Action::UninstallWinUhid => tr!("Uninstall WinUHid", "Désinstaller WinUHid"),
         }
     }
@@ -67,8 +71,8 @@ impl Action {
             )
             .to_string(),
             Action::InstallVjoy => trf!(
-                "Download the official vJoy 2.2.2 installer ({VJOY_SIZE}) from github.com/BrunnerInnovation/vJoy, check its signature and run it. Then come back and click « Configure vJoy 1 ».",
-                "Télécharger l'installateur officiel de vJoy 2.2.2 ({VJOY_SIZE}) depuis github.com/BrunnerInnovation/vJoy, vérifier sa signature et le lancer. Revenez ensuite cliquer sur « Configurer vJoy 1 »."
+                "Download the official vJoy 2.2.2 installer ({VJOY_SIZE}) from github.com/BrunnerInnovation/vJoy, check its signature, install it without its wizard, then configure vJoy 1. Requires administrator rights.",
+                "Télécharger l'installateur officiel de vJoy 2.2.2 ({VJOY_SIZE}) depuis github.com/BrunnerInnovation/vJoy, vérifier sa signature, l'installer sans son assistant, puis configurer vJoy 1. Demande les droits administrateur."
             ),
             Action::UninstallVjoy => tr!(
                 "Run the vJoy uninstaller. Games will no longer see the virtual wheel.",
@@ -85,6 +89,16 @@ impl Action {
                 "Installer le pilote de périphérique virtuel WinUHid compilé depuis third_party/WinUHid : son certificat de test est ajouté aux autorités de confiance de la machine. Le mode test de Windows doit être actif (sinon rien n'est modifié). Demande les droits administrateur."
             )
             .to_string(),
+            Action::EnableTestMode => tr!(
+                "Allow Windows to load test-signed drivers such as WinUHid (bcdedit /set testsigning on). Windows then shows « Test Mode » in a corner of the desktop. Takes effect after a restart; you will be asked before restarting. Requires administrator rights.",
+                "Autoriser Windows à charger les pilotes signés en mode test, comme WinUHid (bcdedit /set testsigning on). Windows affiche alors « Mode test » dans un coin du bureau. Prend effet après un redémarrage ; on vous demandera avant de redémarrer. Demande les droits administrateur."
+            )
+            .to_string(),
+            Action::DisableTestMode => tr!(
+                "Go back to normal Windows mode (bcdedit /set testsigning off). Takes effect after a restart; you will be asked before restarting. If the virtual G920 no longer works afterwards, turn test mode back on. Requires administrator rights.",
+                "Revenir au mode normal de Windows (bcdedit /set testsigning off). Prend effet après un redémarrage ; on vous demandera avant de redémarrer. Si le G920 virtuel ne marche plus ensuite, réactivez le mode test. Demande les droits administrateur."
+            )
+            .to_string(),
             Action::UninstallWinUhid => tr!(
                 "Remove the WinUHid device, its driver and its test certificate. Test signing is not changed. Requires administrator rights.",
                 "Retirer le périphérique WinUHid, son pilote et son certificat de test. Le mode test n'est pas modifié. Demande les droits administrateur."
@@ -95,7 +109,7 @@ impl Action {
 
     /// L'action a besoin que le pont soit arrêté (récepteur ou vJoy libérés).
     pub fn needs_bridge_stopped(self) -> bool {
-        !matches!(self, Action::InstallWinUsb | Action::OpenZadig | Action::InstallVjoy | Action::InstallWinUhid)
+        !matches!(self, Action::InstallWinUsb | Action::OpenZadig | Action::InstallVjoy | Action::InstallWinUhid | Action::EnableTestMode | Action::DisableTestMode)
     }
 
     pub fn run(self) -> Result<String, String> {
@@ -108,6 +122,8 @@ impl Action {
             Action::ConfigureVjoy1 => configure_vjoy1(),
             Action::InstallWinUhid => winuhid_script("tools/install-winuhid.ps1"),
             Action::UninstallWinUhid => winuhid_script("tools/uninstall-winuhid.ps1"),
+            Action::EnableTestMode => test_mode(true),
+            Action::DisableTestMode => test_mode(false),
         }
     }
 }
@@ -116,7 +132,7 @@ fn winuhid_script(relative: &str) -> Result<String, String> {
     let script = system::find_near_exe(relative).ok_or_else(|| trf!("{relative} not found", "{relative} introuvable"))?;
     let (code, out) = system::run_elevated_powershell(&format!("& '{}'\r\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}", script.display()))?;
     match code {
-        0 => Ok(out.lines().filter(|l| !l.starts_with('*') && !l.trim().is_empty()).last().unwrap_or("ok").to_string()),
+        0 => Ok(system::transcript_body(&out).lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("ok").to_string()),
         2 => Err(tr!(
             "Windows test signing is off: nothing was changed. Turn it on (bcdedit /set testsigning on, Secure Boot off), restart, then try again.",
             "Le mode test de Windows est inactif : rien n'a été modifié. Activez-le (bcdedit /set testsigning on, Secure Boot désactivé), redémarrez, puis réessayez."
@@ -124,6 +140,34 @@ fn winuhid_script(relative: &str) -> Result<String, String> {
         .to_string()),
         c => Err(trf!("failed (code {c}):\n{out}", "échec (code {c}) :\n{out}")),
     }
+}
+
+/// L'action change un réglage qui ne prend effet qu'au redémarrage de Windows.
+impl Action {
+    pub fn needs_restart(self) -> bool {
+        matches!(self, Action::EnableTestMode | Action::DisableTestMode)
+    }
+}
+
+fn test_mode(on: bool) -> Result<String, String> {
+    if on && system::secure_boot_on() {
+        return Err(tr!(
+            "Secure Boot is on: Windows refuses test mode. Turn Secure Boot off in the PC's UEFI/BIOS settings, then try again.",
+            "Secure Boot est actif : Windows refuse le mode test. Désactivez Secure Boot dans les réglages UEFI/BIOS du PC, puis réessayez."
+        )
+        .to_string());
+    }
+    let value = if on { "on" } else { "off" };
+    let (code, out) = system::run_elevated_powershell(&format!("bcdedit.exe /set '{{current}}' testsigning {value}\r\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}"))?;
+    if code != 0 {
+        return Err(trf!("bcdedit failed (code {code}):\n{out}", "échec de bcdedit (code {code}) :\n{out}"));
+    }
+    Ok(if on {
+        tr!("Test mode will be on after the restart.", "Le mode test sera actif après le redémarrage.")
+    } else {
+        tr!("Test mode will be off after the restart.", "Le mode test sera désactivé après le redémarrage.")
+    }
+    .to_string())
 }
 
 fn fetch(url: &str, file: &str, signer: &str) -> Result<PathBuf, String> {
@@ -191,15 +235,20 @@ pnputil.exe /scan-devices
 
 fn install_vjoy() -> Result<String, String> {
     let setup = fetch(VJOY_URL, VJOY_FILE, VJOY_SIGNER)?;
-    let code = system::run_elevated(&setup, "", true)?;
+    // Installateur Inno Setup officiel, sans ses fenêtres.
+    let code = system::run_elevated(&setup, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART", false)?;
     if code != 0 {
         return Err(trf!("the installer ended with code {code}", "l'installateur s'est terminé avec le code {code}"));
     }
-    Ok(tr!(
-        "vJoy installed. If Windows asks for a restart, restart before configuring vJoy 1.",
-        "vJoy installé. Si Windows demande de redémarrer, redémarrez avant de configurer vJoy 1."
-    )
-    .to_string())
+    // Puis vJoy 1 configuré dans la foulée.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    match configure_vjoy1() {
+        Ok(_) => Ok(tr!("vJoy installed and vJoy 1 configured.", "vJoy installé et vJoy 1 configuré.").to_string()),
+        Err(e) => Ok(trf!(
+            "vJoy installed, but vJoy 1 is not configured yet ({e}). Restart Windows if asked, then click « Configure vJoy 1 ».",
+            "vJoy installé, mais vJoy 1 n'est pas encore configuré ({e}). Redémarrez Windows si demandé, puis cliquez sur « Configurer vJoy 1 »."
+        )),
+    }
 }
 
 fn uninstall_vjoy() -> Result<String, String> {
@@ -208,7 +257,7 @@ fn uninstall_vjoy() -> Result<String, String> {
     if !uninstaller.exists() {
         return Err(trf!("uninstaller not found: {}", "désinstalleur introuvable : {}", uninstaller.display()));
     }
-    let code = system::run_elevated(&uninstaller, "", true)?;
+    let code = system::run_elevated(&uninstaller, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART", false)?;
     if code != 0 {
         return Err(trf!("the uninstaller ended with code {code}", "le désinstalleur s'est terminé avec le code {code}"));
     }

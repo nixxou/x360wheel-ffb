@@ -72,6 +72,7 @@ pub struct Overview {
     pub winuhid_installed: bool,
     pub admin: bool,
     pub test_signing: bool,
+    pub secure_boot: bool,
     pub receiver: ReceiverState,
     pub receiver_text: String,
     pub vjoy: VjoyState,
@@ -339,5 +340,6 @@ pub fn run(receiver_in_use: bool, kind: crate::gamedev::Kind) -> Overview {
         winuhid_installed: winuhid_installed(),
         admin: crate::system::is_elevated(),
         test_signing: crate::system::test_signing_on(),
+        secure_boot: crate::system::secure_boot_on(),
         receiver, receiver_text, vjoy, vjoy_text, vjoy1, vjoy1_text, details }
 }
