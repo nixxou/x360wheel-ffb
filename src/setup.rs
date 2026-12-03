@@ -71,6 +71,11 @@ impl Action {
                 "Retirer le pilote WinUSB du récepteur pour que Windows remette son propre pilote. Les manettes 360 sans fil remarcheront avec XInput, mais cette application ne verra plus le volant. Demande les droits administrateur."
             )
             .to_string(),
+            Action::InstallVjoy if crate::vjoypkg::bundle_dir().is_some() => tr!(
+                "Install the vJoy 2.2.2 driver shipped with this application (signed by its authors, unchanged), then create vJoy 1 with steering, two pedals, 16 buttons, a D-pad and every force feedback effect. Nothing is downloaded. Requires administrator rights.",
+                "Installer le pilote vJoy 2.2.2 livré avec l'application (signé par ses auteurs, non modifié), puis créer vJoy 1 avec la direction, deux pédales, 16 boutons, une croix et tous les effets de retour de force. Rien n'est téléchargé. Demande les droits administrateur."
+            )
+            .to_string(),
             Action::InstallVjoy => trf!(
                 "Download the official vJoy 2.2.2 installer ({VJOY_SIZE}) from github.com/BrunnerInnovation/vJoy, check its signature, install it without its wizard, then configure vJoy 1. Requires administrator rights.",
                 "Télécharger l'installateur officiel de vJoy 2.2.2 ({VJOY_SIZE}) depuis github.com/BrunnerInnovation/vJoy, vérifier sa signature, l'installer sans son assistant, puis configurer vJoy 1. Demande les droits administrateur."
