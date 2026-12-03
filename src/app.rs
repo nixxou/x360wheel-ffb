@@ -982,10 +982,19 @@ impl App {
                     ui.add(egui::Slider::new(&mut s.friction_gain, 0.0..=2.0).text(tr!("friction gain", "gain friction")));
                     ui.add(egui::Slider::new(&mut s.inertia_gain, 0.0..=2.0).text(tr!("inertia gain", "gain inertie")));
                 });
+                ui.checkbox(&mut s.periodic_steering, tr!("Slow periodic effects on the steering", "Effets périodiques lents sur la direction"))
+                    .on_hover_text(tr!(
+                        "Sine, square, triangle, sawtooth: computed by the application and played by the steering motor up to the frequency below (measured: the motor follows up to about 15 Hz). Faster ones go to rumble.",
+                        "Sinus, carré, triangle, dents de scie : calculés par l'application et rendus par le moteur de direction jusqu'à la fréquence ci-dessous (mesuré : le moteur suit jusqu'à 15 Hz environ). Les plus rapides vont vers la vibration."
+                    ));
+                ui.add_enabled_ui(s.periodic_steering, |ui| {
+                    ui.add(egui::Slider::new(&mut s.periodic_steering_max_hz, 1.0..=30.0).text(tr!("up to (Hz)", "jusqu'à (Hz)")));
+                    ui.add(egui::Slider::new(&mut s.periodic_steering_gain, 0.0..=2.0).text(tr!("periodic gain", "gain périodiques")));
+                });
             });
             section(ui, tr!("Rumble", "Vibration"), VJOY | G920, active, |ui| {
-                ui.checkbox(&mut s.periodic_rumble, tr!("Send the game's periodic effects to rumble", "Effets périodiques du jeu vers la vibration"))
-                    .on_hover_text(tr!("Sine, square, triangle…: played by the rumble motors instead of the steering motor.", "Sinus, carré, triangle… : rendus par les moteurs de vibration plutôt que par le moteur de direction."));
+                ui.checkbox(&mut s.periodic_rumble, tr!("Send the game's fast periodic effects to rumble", "Effets périodiques rapides du jeu vers la vibration"))
+                    .on_hover_text(tr!("Sine, square, triangle… too fast for the steering motor (or all of them if « on the steering » is off): played by the rumble motors.", "Sinus, carré, triangle… trop rapides pour le moteur de direction (ou tous si « sur la direction » est désactivé) : rendus par les moteurs de vibration."));
                 ui.checkbox(&mut s.shock_rumble, tr!("Rumble pulse on impacts", "Impulsion de vibration sur les chocs"))
                     .on_hover_text(tr!("When the force rises or reverses suddenly (collision, kerb).", "Quand la force monte ou s'inverse brusquement (collision, vibreur)."));
                 // L'intensité s'applique aussi à la vibration de la manette XInput.
@@ -1122,6 +1131,26 @@ impl App {
         if !self.edit.conditions_enabled {
             ui.colored_label(ORANGE, tr!("Conditions are turned off in the settings: these tests will do nothing.", "Les conditions sont désactivées dans les réglages : ces essais n'auront pas d'effet."));
         }
+        ui.label(RichText::new(tr!("Periodic and ramp", "Périodiques et rampe")).strong());
+        ui.horizontal(|ui| {
+            for (kind, hz) in [(vjoy::ET_SINE, 2.0), (vjoy::ET_SINE, 8.0), (vjoy::ET_SQUARE, 4.0), (vjoy::ET_TRIANGLE, 4.0), (vjoy::ET_SINE, 40.0)] {
+                let label = format!("{} {hz} Hz", vjoy::effect_name(kind));
+                if ui
+                    .add_enabled(armed, egui::Button::new(label))
+                    .on_hover_text(tr!("Played by the steering up to the frequency set in Settings, by rumble above", "Rendu par la direction jusqu'à la fréquence choisie dans les réglages, par la vibration au-dessus"))
+                    .clicked()
+                {
+                    self.engine.test_periodic(slot, kind, hz, pct, secs);
+                }
+            }
+            if ui
+                .add_enabled(armed, egui::Button::new(tr!("Ramp ◀ ▶", "Rampe ◀ ▶")))
+                .on_hover_text(tr!("Force going from left to right over the duration", "Force qui passe de la gauche à la droite pendant la durée"))
+                .clicked()
+            {
+                self.engine.test_ramp(slot, pct, secs);
+            }
+        });
         ui.label(RichText::new(tr!("Rumble", "Vibration")).strong());
         ui.horizontal(|ui| {
             let r = pct / 100.0;

@@ -38,14 +38,27 @@ pub struct Condition {
     pub deadband: f32,
 }
 
+/// Montée et extinction d'un effet : niveaux 0 à 1, durées.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Envelope {
+    pub attack_level: f32,
+    pub attack: Duration,
+    pub fade_level: f32,
+    pub fade: Duration,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GameEffect {
     pub kind: u32,
     pub gain: f32,
     pub direction_x: f32,
-    /// -1 à 1 (constante) ou 0 à 1 (périodique).
+    /// -1 à 1 (constante, et périodique : signe = onde inversée).
     pub magnitude: f32,
     pub ramp: Option<(f32, f32)>,
+    /// Effet périodique : décalage -1 à 1 et phase de départ (0 à 1 période).
+    pub offset: f32,
+    pub phase: f32,
+    pub envelope: Option<Envelope>,
     pub condition: Option<Condition>,
     pub period_ms: u32,
     pub duration: Option<Duration>,
@@ -62,17 +75,66 @@ impl GameEffect {
         vjoy::effect_name(self.kind)
     }
 
+    fn elapsed(&self, now: Instant) -> Duration {
+        self.started.map(|s| now.saturating_duration_since(s)).unwrap_or_default()
+    }
+
+    /// Magnitude après l'enveloppe (calcul d'OpenFFBoard : montée depuis le niveau d'attaque,
+    /// descente vers le niveau d'extinction à la fin d'un effet de durée connue).
+    fn enveloped(&self, magnitude: f32, now: Instant) -> f32 {
+        let Some(env) = self.envelope else { return magnitude };
+        let m = magnitude.abs();
+        let t = self.elapsed(now).as_secs_f32();
+        let mut level = m;
+        let attack = env.attack.as_secs_f32();
+        if attack > 0.0 && t < attack {
+            level = env.attack_level + (m - env.attack_level) * t / attack;
+        }
+        if let Some(d) = self.duration {
+            let (d, fade) = (d.as_secs_f32(), env.fade.as_secs_f32());
+            if fade > 0.0 && t > d - fade {
+                level = env.fade_level + (m - env.fade_level) * ((d - t) / fade).max(0.0);
+            }
+        }
+        level * magnitude.signum()
+    }
+
     /// Force actuelle d'une constante ou d'une rampe, -1 à 1, direction comprise.
     fn force(&self, now: Instant) -> f32 {
         let m = match (self.ramp, self.duration, self.started) {
-            (Some((a, b)), Some(d), Some(s)) => {
-                let t = (now - s).as_secs_f32() / d.as_secs_f32().max(1e-3);
+            (Some((a, b)), Some(d), Some(_)) => {
+                let t = self.elapsed(now).as_secs_f32() / d.as_secs_f32().max(1e-3);
                 a + (b - a) * t.clamp(0.0, 1.0)
             }
             (Some((a, b)), _, _) => (a + b) / 2.0,
-            _ => self.magnitude,
+            _ => self.enveloped(self.magnitude, now),
         };
         m * self.direction_x * self.gain
+    }
+
+    pub fn frequency(&self) -> f32 {
+        if self.period_ms > 0 { 1000.0 / self.period_ms as f32 } else { 0.0 }
+    }
+
+    /// Valeur d'un effet périodique, -1 à 1 environ (décalage compris), direction et gain compris.
+    fn periodic_value(&self, now: Instant) -> f32 {
+        let period = self.period_ms.max(1) as f32 / 1000.0;
+        let x = (self.elapsed(now).as_secs_f32() / period + self.phase).fract();
+        let w = waveform(self.kind, x);
+        (self.offset + self.enveloped(self.magnitude, now) * w) * self.direction_x * self.gain
+    }
+}
+
+/// Forme d'onde au point `x` de la période (0 à 1), -1 à 1.
+pub fn waveform(kind: u32, x: f32) -> f32 {
+    match kind {
+        vjoy::ET_SQUARE => if x < 0.5 { 1.0 } else { -1.0 },
+        vjoy::ET_TRIANGLE => {
+            if x < 0.25 { 4.0 * x } else if x < 0.75 { 2.0 - 4.0 * x } else { 4.0 * x - 4.0 }
+        }
+        vjoy::ET_SAW_UP => 2.0 * x - 1.0,
+        vjoy::ET_SAW_DOWN => 1.0 - 2.0 * x,
+        _ => (x * std::f32::consts::TAU).sin(),
     }
 }
 
@@ -141,6 +203,7 @@ impl GameFfb {
                     e.started = Some(now);
                 }
                 e.magnitude = unit(magnitude);
+                e.ramp = None;
             }
             Ffb::Ramp { index, start, end } => {
                 let e = self.effects.entry(index).or_insert_with(GameEffect::new);
@@ -161,12 +224,23 @@ impl GameFfb {
                     deadband: (deadband as f32 / 10000.0).clamp(0.0, 1.0),
                 });
             }
-            Ffb::Period { index, magnitude, period_ms, .. } => {
+            Ffb::Period { index, magnitude, offset, period_ms, phase } => {
                 let e = self.effects.entry(index).or_insert_with(GameEffect::new);
-                e.magnitude = (magnitude as f32 / 10000.0).clamp(0.0, 1.0);
+                e.magnitude = unit(magnitude);
+                e.offset = unit(offset);
                 e.period_ms = period_ms;
+                e.phase = (phase % 36000) as f32 / 36000.0;
             }
-            Ffb::Envelope { .. } | Ffb::Other(_) => {}
+            Ffb::Envelope { index, attack_level, attack_ms, fade_level, fade_ms } => {
+                let e = self.effects.entry(index).or_insert_with(GameEffect::new);
+                e.envelope = Some(Envelope {
+                    attack_level: unit(attack_level).abs(),
+                    attack: Duration::from_millis(attack_ms as u64),
+                    fade_level: unit(fade_level).abs(),
+                    fade: Duration::from_millis(fade_ms as u64),
+                });
+            }
+            Ffb::Other(_) => {}
             Ffb::Op { index, op } => {
                 if op == vjoy::EFF_SOLO {
                     for e in self.effects.values_mut() {
@@ -219,19 +293,22 @@ impl GameFfb {
             match e.kind {
                 vjoy::ET_CONST | vjoy::ET_RAMP if s.constant_enabled => t.force += e.force(now),
                 k if vjoy::is_periodic(k) => {
-                    let amp = e.magnitude * e.gain * self.device_gain;
-                    let freq = if e.period_ms > 0 { 1000.0 / e.period_ms as f32 } else { 0.0 };
-                    t.periodic.push((freq, amp));
+                    let freq = e.frequency();
+                    if s.periodic_steering && freq > 0.0 && freq <= s.periodic_steering_max_hz {
+                        // Onde assez lente pour le moteur de direction (mesuré : rendue jusqu'à ~15 Hz).
+                        t.periodic_force += e.periodic_value(now) * s.periodic_steering_gain;
+                    } else {
+                        let amp = e.enveloped(e.magnitude, now).abs() * e.gain * self.device_gain;
+                        t.periodic.push((freq, amp));
+                    }
                 }
                 _ => {}
             }
         }
         // DirectInput : force négative = droite ; volant : positive = droite.
-        t.force = -t.force * self.device_gain;
-        if s.invert {
-            t.force = -t.force;
-        }
-        t.force = t.force.clamp(-1.0, 1.0);
+        let sign = if s.invert { 1.0 } else { -1.0 };
+        t.force = (sign * t.force * self.device_gain).clamp(-1.0, 1.0);
+        t.periodic_force = (sign * t.periodic_force * self.device_gain).clamp(-1.0, 1.0);
 
         if s.conditions_enabled {
             for (slot, &(kind, _)) in CONDITION_TYPES.iter().enumerate() {
@@ -296,6 +373,9 @@ impl ConditionF {
 pub struct Targets {
     /// Force constante, -1 (gauche) à 1 (droite), avant la force maximale.
     pub force: f32,
+    /// Effets périodiques lents rendus par le moteur de direction, même échelle ; ajoutés après
+    /// le lissage et sans déclencher l'impulsion de choc.
+    pub periodic_force: f32,
     /// Ressort, amortisseur, friction, inertie.
     pub conditions: [Option<ConditionBytes>; 4],
     /// Effets périodiques : (fréquence Hz, amplitude 0-1).
@@ -433,7 +513,8 @@ impl WheelDriver {
         } else {
             self.smoothed = wanted; // retour à zéro immédiat : la sécurité d'abord
         }
-        let force = self.smoothed.round().clamp(-127.0, 127.0) as i8;
+        let total = self.smoothed + t.periodic_force * s.max_force as f32;
+        let force = total.round().clamp(-127.0, 127.0) as i8;
         if force != 0 {
             self.last_nonzero = Some(now);
         }
@@ -661,7 +742,7 @@ mod tests {
         let t = Instant::now();
         let mut g = GameFfb::default();
         g.handle(Ffb::Effect { index: 2, kind: 4, gain: 255, duration_ms: None, direction_x: 1.0 }, t);
-        g.handle(Ffb::Period { index: 2, magnitude: 5000, offset: 0, period_ms: 16 }, t);
+        g.handle(Ffb::Period { index: 2, magnitude: 5000, offset: 0, period_ms: 16, phase: 0 }, t);
         g.handle(Ffb::Op { index: 2, op: vjoy::EFF_START }, t);
         let mut d = WheelDriver::default();
         let mut out = Vec::new();
@@ -677,7 +758,7 @@ mod tests {
         let t = Instant::now();
         let mut g = GameFfb::default();
         g.handle(Ffb::Effect { index: 2, kind: 4, gain: 255, duration_ms: None, direction_x: 1.0 }, t);
-        g.handle(Ffb::Period { index: 2, magnitude: 5000, offset: 0, period_ms: 16 }, t);
+        g.handle(Ffb::Period { index: 2, magnitude: 5000, offset: 0, period_ms: 16, phase: 0 }, t);
         g.handle(Ffb::Op { index: 2, op: vjoy::EFF_START }, t);
         let mut targets = g.targets(t, &s);
         targets.xinput_rumble = (0.25, 0.2);
@@ -686,5 +767,90 @@ mod tests {
         d.tick(t, &targets, true, &s, &mut out);
         assert_eq!(d.rumble, (128, 64));
         assert_eq!(out.iter().filter(|p| p[4] == 0x00 && p[1] == 0x01).count(), 1);
+    }
+
+    fn periodic_game(kind: u32, period_ms: u32, magnitude: i32, t: Instant) -> GameFfb {
+        let mut g = GameFfb::default();
+        g.handle(Ffb::Effect { index: 2, kind, gain: 255, duration_ms: None, direction_x: 1.0 }, t);
+        g.handle(Ffb::Period { index: 2, magnitude, offset: 0, period_ms, phase: 0 }, t);
+        g.handle(Ffb::Op { index: 2, op: vjoy::EFF_START }, t);
+        g
+    }
+
+    #[test]
+    fn slow_periodic_is_played_by_the_steering() {
+        // Sinus 2 Hz à 50 % : au quart de période, sommet (DirectInput positif = gauche).
+        let s = Settings { max_force: 127, periodic_rumble: true, ..Default::default() };
+        let t = Instant::now();
+        let mut g = periodic_game(vjoy::ET_SINE, 500, 5000, t);
+        let mut d = WheelDriver::default();
+        let mut out = Vec::new();
+        let t1 = t + Duration::from_millis(125);
+        d.tick(t1, &g.targets(t1, &s), true, &s, &mut out);
+        assert_eq!(d.output, -64);
+        assert_eq!(d.rumble, (0, 0));
+        // Au-dessus de la limite, vers la vibration.
+        let s = Settings { periodic_steering_max_hz: 1.0, ..s };
+        d.tick(t1, &g.targets(t1, &s), true, &s, &mut out);
+        assert_eq!(d.output, 0);
+        assert_eq!(d.rumble, (0, 128));
+    }
+
+    #[test]
+    fn periodic_on_steering_does_not_trigger_impacts() {
+        let s = Settings { max_force: 127, shock_rumble: true, ..Default::default() };
+        let t = Instant::now();
+        let mut g = periodic_game(vjoy::ET_SQUARE, 250, 10000, t);
+        let mut d = WheelDriver::default();
+        let mut out = Vec::new();
+        for ms in [10, 100, 140, 240, 260] {
+            let tn = t + Duration::from_millis(ms);
+            d.tick(tn, &g.targets(tn, &s), true, &s, &mut out);
+            assert_eq!(d.output.unsigned_abs(), 127);
+            assert_eq!(d.rumble, (0, 0));
+        }
+    }
+
+    #[test]
+    fn waveforms() {
+        for (k, x, v) in [
+            (vjoy::ET_SQUARE, 0.2, 1.0),
+            (vjoy::ET_SQUARE, 0.7, -1.0),
+            (vjoy::ET_TRIANGLE, 0.25, 1.0),
+            (vjoy::ET_TRIANGLE, 0.75, -1.0),
+            (vjoy::ET_SAW_UP, 0.75, 0.5),
+            (vjoy::ET_SAW_DOWN, 0.75, -0.5),
+            (vjoy::ET_SINE, 0.25, 1.0),
+        ] {
+            assert!((waveform(k, x) - v).abs() < 1e-5, "{k} {x}");
+        }
+    }
+
+    #[test]
+    fn envelope_attack_and_fade() {
+        let s = Settings { max_force: 100, slew: 0.0, ..Default::default() };
+        let t = Instant::now();
+        let mut g = GameFfb::default();
+        g.handle(Ffb::Effect { index: 1, kind: vjoy::ET_CONST, gain: 255, duration_ms: Some(1000), direction_x: 1.0 }, t);
+        g.handle(Ffb::Constant { index: 1, magnitude: -10000 }, t);
+        g.handle(Ffb::Envelope { index: 1, attack_level: 0, attack_ms: 500, fade_level: 0, fade_ms: 200 }, t);
+        g.handle(Ffb::Op { index: 1, op: vjoy::EFF_START }, t);
+        let at = |ms: u64, g: &mut GameFfb| g.targets(t + Duration::from_millis(ms), &s).force;
+        assert!((at(250, &mut g) - 0.5).abs() < 0.01);
+        assert!((at(600, &mut g) - 1.0).abs() < 0.01);
+        assert!((at(900, &mut g) - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn ramp_moves_across_its_duration() {
+        let s = Settings::default();
+        let t = Instant::now();
+        let mut g = GameFfb::default();
+        g.handle(Ffb::Effect { index: 1, kind: vjoy::ET_RAMP, gain: 255, duration_ms: Some(1000), direction_x: 1.0 }, t);
+        g.handle(Ffb::Ramp { index: 1, start: 10000, end: -10000 }, t);
+        g.handle(Ffb::Op { index: 1, op: vjoy::EFF_START }, t);
+        assert!((g.targets(t, &s).force + 1.0).abs() < 0.01);
+        assert!(g.targets(t + Duration::from_millis(500), &s).force.abs() < 0.01);
+        assert!((g.targets(t + Duration::from_millis(990), &s).force - 0.98).abs() < 0.01);
     }
 }

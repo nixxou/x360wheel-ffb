@@ -277,7 +277,14 @@ impl PidDevice {
                     direction_x,
                 }]
             }
-            ID_ENVELOPE => vec![Ffb::Envelope { index: idx }],
+            // Niveaux d'attaque et d'extinction (16 bits), puis leurs durées (32 bits, ms).
+            ID_ENVELOPE => vec![Ffb::Envelope {
+                index: idx,
+                attack_level: scale(u16_at(d, 2) as i32),
+                fade_level: scale(u16_at(d, 4) as i32),
+                attack_ms: u32_at(d, 6),
+                fade_ms: u32_at(d, 10),
+            }],
             ID_CONDITION => vec![Ffb::Condition {
                 index: idx,
                 is_y: false,
@@ -292,6 +299,7 @@ impl PidDevice {
                 index: idx,
                 magnitude: scale(u16_at(d, 2) as i32),
                 offset: scale(i16_at(d, 4)),
+                phase: u16_at(d, 6) as u32 % 36000,
                 period_ms: u32_at(d, 8),
             }],
             ID_CONSTANT => vec![Ffb::Constant { index: idx, magnitude: scale(i16_at(d, 2)) }],

@@ -222,8 +222,10 @@ pub enum Ffb {
     Constant { index: u8, magnitude: i32 },
     Ramp { index: u8, start: i32, end: i32 },
     Condition { index: u8, is_y: bool, center: i32, pos_coeff: i32, neg_coeff: i32, pos_sat: i32, neg_sat: i32, deadband: i32 },
-    Period { index: u8, magnitude: i32, offset: i32, period_ms: u32 },
-    Envelope { index: u8 },
+    /// Magnitude 0 à 10000 (signée pour HID++), décalage ±10000, phase en centièmes de degré.
+    Period { index: u8, magnitude: i32, offset: i32, period_ms: u32, phase: u32 },
+    /// Niveaux 0 à 10000, durées en ms.
+    Envelope { index: u8, attack_level: i32, attack_ms: u32, fade_level: i32, fade_ms: u32 },
     Op { index: u8, op: u32 },
     Control(u32),
     Gain(u8),
@@ -245,6 +247,11 @@ pub const CTRL_DEVCONT: u32 = 6;
 /// Types d'effet vJoy (FFBEType).
 pub const ET_CONST: u32 = 1;
 pub const ET_RAMP: u32 = 2;
+pub const ET_SQUARE: u32 = 3;
+pub const ET_SINE: u32 = 4;
+pub const ET_TRIANGLE: u32 = 5;
+pub const ET_SAW_UP: u32 = 6;
+pub const ET_SAW_DOWN: u32 = 7;
 pub const ET_SPRING: u32 = 8;
 pub const ET_DAMPER: u32 = 9;
 pub const ET_INERTIA: u32 = 10;
@@ -420,12 +427,19 @@ impl VJoy {
                         magnitude: (c.magnitude & 0xffff) as i32,
                         offset: signed16(c.offset),
                         period_ms: c.period,
+                        phase: c.phase % 36000,
                     }
                 }
                 PT_ENVREP => {
                     let mut c = EffEnvelope::default();
                     if (a.Ffb_h_Eff_Envlp)(p, &mut c) != 0 { return None; }
-                    Ffb::Envelope { index: c.index }
+                    Ffb::Envelope {
+                        index: c.index,
+                        attack_level: (c.attack_level & 0xffff) as i32,
+                        attack_ms: c.attack_time,
+                        fade_level: (c.fade_level & 0xffff) as i32,
+                        fade_ms: c.fade_time,
+                    }
                 }
                 PT_EFOPREP => {
                     let mut c = EffOp::default();

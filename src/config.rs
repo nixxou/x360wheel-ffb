@@ -46,6 +46,12 @@ pub struct Settings {
     pub damper_gain: f32,
     pub friction_gain: f32,
     pub inertia_gain: f32,
+    /// Effets périodiques lents (sinus, carré…) calculés et rendus par le moteur de direction.
+    pub periodic_steering: bool,
+    /// Fréquence maximale rendue par la direction ; au-dessus, vers la vibration.
+    pub periodic_steering_max_hz: f32,
+    /// Gain des effets périodiques sur la direction, 0 à 2.
+    pub periodic_steering_gain: f32,
 
     // --- Vibration ---
     pub periodic_rumble: bool,
@@ -105,6 +111,9 @@ impl Default for Settings {
             damper_gain: 1.0,
             friction_gain: 1.0,
             inertia_gain: 1.0,
+            periodic_steering: true,
+            periodic_steering_max_hz: 15.0,
+            periodic_steering_gain: 1.0,
             periodic_rumble: false,
             shock_rumble: false,
             rumble_gain: 1.0,
@@ -159,6 +168,8 @@ impl Settings {
         for g in [&mut self.spring_gain, &mut self.damper_gain, &mut self.friction_gain, &mut self.inertia_gain] {
             *g = g.clamp(0.0, 2.0);
         }
+        self.periodic_steering_max_hz = self.periodic_steering_max_hz.clamp(1.0, 30.0);
+        self.periodic_steering_gain = self.periodic_steering_gain.clamp(0.0, 2.0);
         self.rumble_gain = self.rumble_gain.clamp(0.0, 1.0);
         self.rumble_split_hz = self.rumble_split_hz.clamp(1.0, 500.0);
         self.shock_threshold = self.shock_threshold.clamp(0.05, 1.0);

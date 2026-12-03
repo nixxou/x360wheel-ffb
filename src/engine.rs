@@ -548,6 +548,36 @@ impl Engine {
         journal::push(crate::trf!("Test P{}: {name} {percent:.0} % for {secs:.1} s", "Essai J{} : {name} {percent:.0} % pendant {secs:.1} s", slot + 1));
     }
 
+    /// Effet périodique (`kind` vJoy 3 à 7) de fréquence `hz`, `percent` de la force maximale.
+    pub fn test_periodic(&self, slot: usize, kind: u32, hz: f32, percent: f32, secs: f32) {
+        let index = TEST_INDEX + 2;
+        self.inject(
+            slot,
+            &[
+                Ffb::Effect { index, kind, gain: 255, duration_ms: Some((secs * 1000.0) as u16), direction_x: 1.0 },
+                Ffb::Period { index, magnitude: (percent.clamp(0.0, 100.0) * 100.0) as i32, offset: 0, period_ms: (1000.0 / hz.max(0.1)) as u32, phase: 0 },
+                Ffb::Op { index, op: vjoy::EFF_START },
+            ],
+        );
+        let name = vjoy::effect_name(kind);
+        journal::push(crate::trf!("Test P{}: {name} {hz} Hz {percent:.0} % for {secs:.1} s", "Essai J{} : {name} {hz} Hz {percent:.0} % pendant {secs:.1} s", slot + 1));
+    }
+
+    /// Rampe de la gauche vers la droite pendant `secs`.
+    pub fn test_ramp(&self, slot: usize, percent: f32, secs: f32) {
+        let m = (percent.clamp(0.0, 100.0) * 100.0) as i32;
+        self.inject(
+            slot,
+            &[
+                Ffb::Effect { index: TEST_INDEX, kind: vjoy::ET_RAMP, gain: 255, duration_ms: Some((secs * 1000.0) as u16), direction_x: 1.0 },
+                // Convention DirectInput : positif = gauche.
+                Ffb::Ramp { index: TEST_INDEX, start: m, end: -m },
+                Ffb::Op { index: TEST_INDEX, op: vjoy::EFF_START },
+            ],
+        );
+        journal::push(crate::trf!("Test P{}: ramp {percent:.0} % for {secs:.1} s", "Essai J{} : rampe {percent:.0} % pendant {secs:.1} s", slot + 1));
+    }
+
     /// Vibration directe des moteurs aigu et grave (0 à 1).
     pub fn test_rumble(&self, slot: usize, high: f32, low: f32, secs: f32) {
         let mut s = self.slots[slot].lock().unwrap();

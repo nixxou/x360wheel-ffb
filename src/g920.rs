@@ -142,6 +142,12 @@ const HPP_SPRING: u8 = 0x06;
 const HPP_DAMPER: u8 = 0x07;
 const HPP_FRICTION: u8 = 0x08;
 const HPP_INERTIA: u8 = 0x09;
+const HPP_SINE: u8 = 0x01;
+const HPP_SQUARE: u8 = 0x02;
+const HPP_TRIANGLE: u8 = 0x03;
+const HPP_SAW_UP: u8 = 0x04;
+const HPP_SAW_DOWN: u8 = 0x05;
+const HPP_RAMP: u8 = 0x0A;
 const STATE_PLAY: u8 = 0x02;
 
 const SLOTS: u8 = 8; // dont 1 réservé
@@ -292,13 +298,50 @@ impl Hidpp {
         let index = INDEX_BASE + slot;
         let duration = ube16(p, 2);
         let duration_ms = (duration != 0 && duration != 0xFFFF).then_some(duration);
-        let (vjoy_kind, play) = match kind {
+        // Enveloppe HID++ : niveau sur 8 bits (niveau Linux >> 7), durée en ms sur 16 bits.
+        let envelope = |at: usize| Ffb::Envelope {
+            index,
+            attack_level: p.get(at).copied().unwrap_or(0) as i32 * 10000 / 255,
+            attack_ms: ube16(p, at + 1) as u32,
+            fade_level: p.get(at + 3).copied().unwrap_or(0) as i32 * 10000 / 255,
+            fade_ms: ube16(p, at + 4) as u32,
+        };
+        // Saturation et zone morte : valeur Linux 16 bits non signée >> 1.
+        let half = |at: usize| (ube16(p, at) as i64 * 10000 / 32767) as i32;
+        let play = match kind {
             HPP_CONSTANT => {
                 let force = be16(p, 6);
                 ffb.push(Ffb::Effect { index, kind: vjoy::ET_CONST, gain: 255, duration_ms, direction_x: 1.0 });
                 ffb.push(Ffb::Constant { index, magnitude: scale(force) });
+                ffb.push(envelope(8));
                 // Beaucoup de jeux chargent une force sans jamais envoyer « jouer ».
-                (vjoy::ET_CONST, autostart || was_loaded || force != 0)
+                autostart || was_loaded || force != 0
+            }
+            HPP_RAMP => {
+                ffb.push(Ffb::Effect { index, kind: vjoy::ET_RAMP, gain: 255, duration_ms, direction_x: 1.0 });
+                ffb.push(Ffb::Ramp { index, start: scale(be16(p, 6)), end: scale(be16(p, 8)) });
+                ffb.push(envelope(10));
+                autostart || was_loaded
+            }
+            HPP_SINE..=HPP_SAW_DOWN => {
+                let k = match kind {
+                    HPP_SINE => vjoy::ET_SINE,
+                    HPP_SQUARE => vjoy::ET_SQUARE,
+                    HPP_TRIANGLE => vjoy::ET_TRIANGLE,
+                    HPP_SAW_UP => vjoy::ET_SAW_UP,
+                    _ => vjoy::ET_SAW_DOWN,
+                };
+                ffb.push(Ffb::Effect { index, kind: k, gain: 255, duration_ms, direction_x: 1.0 });
+                ffb.push(Ffb::Period {
+                    index,
+                    magnitude: scale(be16(p, 6)),
+                    offset: scale(be16(p, 8)),
+                    period_ms: ube16(p, 10) as u32,
+                    // Phase Linux : 0 à 0xFFFF pour une période.
+                    phase: ube16(p, 12) as u32 * 36000 / 65536,
+                });
+                ffb.push(envelope(14));
+                autostart || was_loaded
             }
             HPP_SPRING | HPP_DAMPER | HPP_FRICTION | HPP_INERTIA => {
                 let k = match kind {
@@ -308,28 +351,22 @@ impl Hidpp {
                     _ => vjoy::ET_INERTIA,
                 };
                 ffb.push(Ffb::Effect { index, kind: k, gain: 255, duration_ms, direction_x: 1.0 });
+                // Gauche = côté négatif, droite = côté positif.
                 ffb.push(Ffb::Condition {
                     index,
                     is_y: false,
                     center: scale(be16(p, 12)),
                     pos_coeff: scale(be16(p, 14)),
                     neg_coeff: scale(be16(p, 8)),
-                    pos_sat: 10000,
-                    neg_sat: 10000,
-                    deadband: 0,
+                    pos_sat: half(16),
+                    neg_sat: half(6),
+                    deadband: half(10),
                 });
                 // Les conditions sont actives dès leur chargement.
-                (k, true)
+                true
             }
-            _ => {
-                // Périodiques et rampe : paramètres non décodés, gardés pour la vibration.
-                let magnitude = be16(p, 6).abs();
-                ffb.push(Ffb::Effect { index, kind: 4, gain: 255, duration_ms, direction_x: 1.0 });
-                ffb.push(Ffb::Period { index, magnitude: scale(magnitude), offset: 0, period_ms: 0 });
-                (4, autostart || was_loaded)
-            }
+            _ => return slot,
         };
-        let _ = vjoy_kind;
         if play {
             ffb.push(Ffb::Op { index, op: vjoy::EFF_START });
         }
@@ -380,5 +417,60 @@ mod tests {
         assert_eq!(r[4], 1); // emplacement 1
         assert!(ffb.contains(&Ffb::Constant { index: INDEX_BASE + 1, magnitude: -5000 }));
         assert!(ffb.contains(&Ffb::Op { index: INDEX_BASE + 1, op: vjoy::EFF_START }));
+    }
+
+    /// Paramètres d'un téléchargement HID++ (après emplacement, type, durée, délai).
+    fn download(kind: u8, duration: u16, params: &[u8]) -> Vec<Ffb> {
+        let mut h = Hidpp::new(270);
+        let mut req = vec![0x12, 0xFF, INDEX_FFB, 0x2A, 0x00, 0x80 | kind];
+        req.extend_from_slice(&duration.to_be_bytes());
+        req.extend_from_slice(&[0, 0]);
+        req.extend_from_slice(params);
+        req.resize(64, 0);
+        h.handle(&req).unwrap().1
+    }
+
+    #[test]
+    fn hidpp_periodic_is_fully_decoded() {
+        // Sinus : magnitude 16384, décalage -3277, période 250 ms, phase 1/4, attaque 50 % en 100 ms.
+        let mut p = Vec::new();
+        p.extend_from_slice(&16384i16.to_be_bytes());
+        p.extend_from_slice(&(-3277i16).to_be_bytes());
+        p.extend_from_slice(&250u16.to_be_bytes());
+        p.extend_from_slice(&0x4000u16.to_be_bytes());
+        p.extend_from_slice(&[0x80, 0x00, 0x64, 0x00, 0x00, 0x00]);
+        let ffb = download(HPP_SINE, 2000, &p);
+        let i = INDEX_BASE + 1;
+        assert!(ffb.contains(&Ffb::Effect { index: i, kind: vjoy::ET_SINE, gain: 255, duration_ms: Some(2000), direction_x: 1.0 }));
+        assert!(ffb.contains(&Ffb::Period { index: i, magnitude: 5000, offset: -1000, period_ms: 250, phase: 9000 }));
+        assert!(ffb.contains(&Ffb::Envelope { index: i, attack_level: 5019, attack_ms: 100, fade_level: 0, fade_ms: 0 }));
+        assert!(ffb.contains(&Ffb::Op { index: i, op: vjoy::EFF_START }));
+    }
+
+    #[test]
+    fn hidpp_ramp_and_condition_limits() {
+        let mut p = Vec::new();
+        p.extend_from_slice(&(-32767i16).to_be_bytes());
+        p.extend_from_slice(&32767i16.to_be_bytes());
+        let ffb = download(HPP_RAMP, 1000, &p);
+        assert!(ffb.contains(&Ffb::Ramp { index: INDEX_BASE + 1, start: -10000, end: 10000 }));
+
+        // Ressort : saturation gauche 50 %, coefficient gauche 100 %, zone morte 10 %, centre 0,
+        // coefficient droit 50 %, saturation droite 100 %.
+        let mut p = Vec::new();
+        for v in [16384u16, 32767, 3277, 0, 16384, 32767] {
+            p.extend_from_slice(&v.to_be_bytes());
+        }
+        let ffb = download(HPP_SPRING, 0xFFFF, &p);
+        assert!(ffb.contains(&Ffb::Condition {
+            index: INDEX_BASE + 1,
+            is_y: false,
+            center: 0,
+            pos_coeff: 5000,
+            neg_coeff: 10000,
+            pos_sat: 10000,
+            neg_sat: 5000,
+            deadband: 1000,
+        }));
     }
 }
