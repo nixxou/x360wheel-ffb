@@ -50,6 +50,8 @@ pub fn device(value: u8) -> Packet {
 /// Autocentrage (mesuré : `00 00 0b 10` le coupe, `00 00 0b 20` le rétablit).
 pub const AUTOCENTER_OFF: u8 = 0x10;
 pub const AUTOCENTER_ON: u8 = 0x20;
+/// Arrête tous les effets du volant (commande globale 3, relevée par X360TrueWireless).
+pub const STOP_ALL_EFFECTS: u8 = 0x03;
 /// Gain global du volant, de 0x40 à 0x7f.
 pub const DEVICE_GAIN_FULL: u8 = 0x7f;
 

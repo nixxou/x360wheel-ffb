@@ -4,7 +4,8 @@
 //! Choix établis par mesures (2-3 décembre 2026) :
 //! - un seul effet par type sur le volant, créé une fois puis mis à jour (la mémoire d'effets
 //!   du volant se remplit après 55 à 110 créations) ;
-//! - durée `ff` (environ 4,5 s) relancée par arrêt + démarrage toutes les 3 s : si l'application
+//! - durée `ff` (4,5 s mesurés ici, 2,55-2,7 s selon X360TrueWireless) relancée par arrêt +
+//!   démarrage toutes les 2 s : si l'application
 //!   plante, le volant s'arrête seul ;
 //! - autocentrage coupé tant que le jeu a des effets chargés, rétabli ensuite ;
 //! - convention DirectInput : force constante négative = droite.
@@ -16,7 +17,7 @@ use crate::config::Settings;
 use crate::protocol::{self, ConditionBytes, Packet};
 use crate::vjoy::{self, Ffb};
 
-const REFRESH: Duration = Duration::from_secs(3);
+const REFRESH: Duration = Duration::from_secs(2);
 const STOP_AFTER_ZERO: Duration = Duration::from_millis(500);
 
 /// Index des effets sur le volant.
@@ -63,7 +64,11 @@ pub struct GameEffect {
     pub period_ms: u32,
     pub duration: Option<Duration>,
     pub playing: bool,
+    /// Début de la lecture : origine de la phase, de l'attaque et de la rampe. Un « jouer »
+    /// reçu pendant la lecture ne le change pas (beaucoup de jeux en renvoient un à chaque image).
     pub started: Option<Instant>,
+    /// Dernier « jouer » reçu : la durée et l'extinction comptent à partir de lui.
+    pub restarted: Option<Instant>,
 }
 
 impl GameEffect {
@@ -85,6 +90,7 @@ impl GameEffect {
         let Some(env) = self.envelope else { return magnitude };
         let m = magnitude.abs();
         let t = self.elapsed(now).as_secs_f32();
+        let since_restart = self.restarted.map(|r| now.saturating_duration_since(r).as_secs_f32()).unwrap_or(t);
         let mut level = m;
         let attack = env.attack.as_secs_f32();
         if attack > 0.0 && t < attack {
@@ -92,8 +98,8 @@ impl GameEffect {
         }
         if let Some(d) = self.duration {
             let (d, fade) = (d.as_secs_f32(), env.fade.as_secs_f32());
-            if fade > 0.0 && t > d - fade {
-                level = env.fade_level + (m - env.fade_level) * ((d - t) / fade).max(0.0);
+            if fade > 0.0 && since_restart > d - fade {
+                level = env.fade_level + (m - env.fade_level) * ((d - since_restart) / fade).max(0.0);
             }
         }
         level * magnitude.signum()
@@ -201,6 +207,7 @@ impl GameFfb {
                     e.kind = vjoy::ET_CONST;
                     e.playing = true;
                     e.started = Some(now);
+                    e.restarted = Some(now);
                 }
                 e.magnitude = unit(magnitude);
                 e.ramp = None;
@@ -248,8 +255,17 @@ impl GameFfb {
                     }
                 }
                 let e = self.effects.entry(index).or_insert_with(GameEffect::new);
-                e.playing = op == vjoy::EFF_START || op == vjoy::EFF_SOLO;
-                e.started = e.playing.then_some(now);
+                let play = op == vjoy::EFF_START || op == vjoy::EFF_SOLO;
+                if !play {
+                    e.started = None;
+                    e.restarted = None;
+                } else if !e.playing || e.started.is_none() {
+                    e.started = Some(now);
+                }
+                if play {
+                    e.restarted = Some(now);
+                }
+                e.playing = play;
             }
             Ffb::Free(index) => {
                 self.effects.remove(&index);
@@ -274,7 +290,7 @@ impl GameFfb {
     /// Arrête les effets dont la durée est écoulée.
     fn expire(&mut self, now: Instant) {
         for e in self.effects.values_mut() {
-            if let (true, Some(d), Some(s)) = (e.playing, e.duration, e.started) {
+            if let (true, Some(d), Some(s)) = (e.playing, e.duration, e.restarted.or(e.started)) {
                 if now - s >= d {
                     e.playing = false;
                 }
@@ -608,6 +624,8 @@ impl WheelDriver {
 
     /// Tout arrêter et rendre au volant son comportement par défaut (fermeture du pont).
     pub fn shutdown(&mut self, out: &mut Vec<Packet>) {
+        // Commande globale « arrêter tous les effets », puis chaque effet connu par sécurité.
+        out.push(protocol::device(protocol::STOP_ALL_EFFECTS));
         if self.constant.created {
             out.push(protocol::constant(IDX_CONSTANT, 0));
             out.push(protocol::stop(IDX_CONSTANT));
@@ -852,5 +870,33 @@ mod tests {
         assert!((g.targets(t, &s).force + 1.0).abs() < 0.01);
         assert!(g.targets(t + Duration::from_millis(500), &s).force.abs() < 0.01);
         assert!((g.targets(t + Duration::from_millis(990), &s).force - 0.98).abs() < 0.01);
+    }
+
+    #[test]
+    fn replaying_a_playing_effect_keeps_its_phase_and_extends_it() {
+        // Sinus 2 Hz relancé toutes les 16 ms comme par un jeu : la phase continue.
+        let s = Settings { max_force: 127, ..Default::default() };
+        let t = Instant::now();
+        let mut g = GameFfb::default();
+        g.handle(Ffb::Effect { index: 2, kind: vjoy::ET_SINE, gain: 255, duration_ms: Some(100), direction_x: 1.0 }, t);
+        g.handle(Ffb::Period { index: 2, magnitude: 5000, offset: 0, period_ms: 500, phase: 0 }, t);
+        for ms in (0..=120).step_by(16) {
+            g.handle(Ffb::Op { index: 2, op: vjoy::EFF_START }, t + Duration::from_millis(ms));
+        }
+        let t1 = t + Duration::from_millis(125);
+        // Au quart de période : sommet, et l'effet joue encore (relancé à 112 ms, durée 100 ms).
+        assert!((g.targets(t1, &s).periodic_force + 0.5).abs() < 0.01);
+        // Arrêt puis nouveau départ : la phase repart de zéro.
+        g.handle(Ffb::Op { index: 2, op: 3 }, t1);
+        g.handle(Ffb::Op { index: 2, op: vjoy::EFF_START }, t1);
+        assert!(g.targets(t1, &s).periodic_force.abs() < 0.01);
+    }
+
+    #[test]
+    fn shutdown_stops_every_effect_at_once() {
+        let mut d = WheelDriver::default();
+        let mut out = Vec::new();
+        d.shutdown(&mut out);
+        assert_eq!(hex(&out)[0], "00 00 0b 03 00 00 00 00 00 00 00 00");
     }
 }
