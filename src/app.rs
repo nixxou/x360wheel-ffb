@@ -424,6 +424,17 @@ impl App {
                     )).weak());
                 });
                 self.add_vjoy_button(ui, busy);
+                let conf = vjoy::dll_path().with_file_name("vJoyConf.exe");
+                if conf.exists()
+                    && ui
+                        .button(tr!("Open the vJoy configuration tool", "Ouvrir l'outil de configuration de vJoy"))
+                        .on_hover_text(tr!("To view or delete vJoy devices (vJoy 1…) by hand", "Pour voir ou supprimer des périphériques vJoy (vJoy 1…) à la main"))
+                        .clicked()
+                {
+                    if let Err(e) = crate::system::launch(&conf, &[]) {
+                        self.flash(trf!("Cannot open {}: {e}", "Impossible d'ouvrir {} : {e}", conf.display()));
+                    }
+                }
             });
             }
 

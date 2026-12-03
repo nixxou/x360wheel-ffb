@@ -371,7 +371,9 @@ pub fn vjoy_configured_devices() -> Vec<u32> {
 /// n'existe, pour ne pas casser ceux qu'un autre logiciel ou l'utilisateur a créés.
 pub fn uninstall_vjoy_elevated(all: bool) -> Result<String, String> {
     let mut log = Vec::new();
-    let ours: Vec<u32> = vjoy_configured_devices().into_iter().filter(|rid| crate::vjoy::slot_for_device(*rid).is_some()).collect();
+    // Désinstallation complète : toutes les configurations, sinon elles restent dans le
+    // registre et réapparaissent à la prochaine installation de vJoy.
+    let ours: Vec<u32> = vjoy_configured_devices().into_iter().filter(|rid| all || crate::vjoy::slot_for_device(*rid).is_some()).collect();
     if !ours.is_empty() {
         let exe = crate::vjoy::dll_path().with_file_name("vJoyConfig.exe");
         let mut args = vec!["-d".to_string()];
