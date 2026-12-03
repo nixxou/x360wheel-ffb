@@ -483,6 +483,7 @@ unsafe extern "system" fn drv_download(this: *mut Driver, _id: u32, effect_type:
         }
         let e = unsafe { &*eff };
         let d = unsafe { &*this };
+        let effect_type = kind::normalize(effect_type);
         let mut st = d.state();
         let requested = unsafe { *handle };
         let is_new = requested == 0;
@@ -710,6 +711,14 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pid_style_effect_ids_are_understood() {
+        assert_eq!(kind::normalize(983078), kind::CONSTANT);
+        assert_eq!(kind::normalize(0x000F_0043), kind::FRICTION);
+        assert_eq!(kind::normalize(kind::SINE), kind::SINE);
+        assert_eq!(kind::normalize(0x1234), 0);
+    }
 
     #[test]
     fn slot_from_device_path() {

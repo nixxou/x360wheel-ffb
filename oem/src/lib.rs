@@ -34,6 +34,29 @@ pub mod kind {
     pub const INERTIA: u32 = 10;
     pub const FRICTION: u32 = 11;
 
+    /// Numéro d'effet tel que DirectInput nous le donne : le nôtre (1-11), ou celui qu'il a
+    /// inscrit lui-même pour un périphérique HID PID (page 0x0F et usage de l'effet, par ex.
+    /// `0x000F0026` pour la force constante), resté dans le registre de l'utilisateur.
+    pub fn normalize(id: u32) -> u32 {
+        if (1..=FRICTION).contains(&id) {
+            return id;
+        }
+        match id & 0xFFFF {
+            0x26 => CONSTANT,
+            0x27 => RAMP,
+            0x30 => SQUARE,
+            0x31 => SINE,
+            0x32 => TRIANGLE,
+            0x33 => SAW_UP,
+            0x34 => SAW_DOWN,
+            0x40 => SPRING,
+            0x41 => DAMPER,
+            0x42 => INERTIA,
+            0x43 => FRICTION,
+            _ => 0,
+        }
+    }
+
     pub fn is_periodic(k: u32) -> bool {
         (SQUARE..=SAW_DOWN).contains(&k)
     }

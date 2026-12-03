@@ -354,6 +354,9 @@ pub fn begin() -> Result<Session, String> {
 
     let res = (|| -> std::io::Result<()> {
         write_oem(Hive::Lm, OEM_KEY)?;
+        // Côté utilisateur, DirectInput a pu inscrire lui-même un arbre (pilote générique et
+        // numérotation HID PID des effets) : remplacé entièrement par le nôtre.
+        delete_tree(Hive::Cu, OEM_KEY_USER, false);
         if let Err(e) = write_oem(Hive::Cu, OEM_KEY_USER) {
             journal::push(trf!("G920 user-side registration incomplete: {e}", "Inscription G920 côté utilisateur incomplète : {e}"));
         }
