@@ -512,6 +512,22 @@ impl App {
                 }
             });
             let s = &mut self.edit;
+            ui.collapsing(RichText::new(tr!("Device seen by games", "Périphérique vu par les jeux")).strong(), |ui| {
+                for kind in [crate::gamedev::Kind::Vjoy, crate::gamedev::Kind::G920] {
+                    let text = if kind.available() {
+                        kind.label().to_string()
+                    } else {
+                        trf!("{} (in preparation)", "{} (en préparation)", kind.label())
+                    };
+                    ui.add_enabled_ui(kind.available(), |ui| {
+                        ui.radio_value(&mut s.virtual_device, kind, text);
+                    });
+                }
+                ui.label(RichText::new(tr!(
+                    "vJoy: a generic virtual wheel, works with most DirectInput games. Virtual G920: recognized as a Logitech wheel by recent games (plan: docs/virtual-g920.md). The wireless receiver setup is the same for both.",
+                    "vJoy : volant virtuel générique, fonctionne avec la plupart des jeux DirectInput. G920 virtuel : reconnu comme un volant Logitech par les jeux récents (plan : docs/virtual-g920.md). Le récepteur sans fil se règle de la même façon dans les deux cas."
+                )).weak());
+            });
             ui.collapsing(RichText::new(tr!("Force feedback", "Retour de force")).strong(), |ui| {
                 ui.add(egui::Slider::new(&mut s.max_force, 1..=127).text(tr!("force at 100 % from the game", "force pour 100 % du jeu")))
                     .on_hover_text(tr!("Wheel force when the game asks for 100 %. 127 = the wheel's maximum.", "Force du volant quand le jeu demande 100 %. 127 = maximum du volant."));
@@ -804,7 +820,7 @@ fn step_card(ui: &mut egui::Ui, n: u32, level: Level, title: &str, text: &str, b
 fn wheel_card(ui: &mut egui::Ui, n: usize, v: &SlotView) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(player(n)).heading().strong());
-        ui.label(&v.vjoy_status);
+        ui.label(&v.device_status);
         ui.separator();
         let age = v.since_last_packet.map(|d| format!("{:.1} s", d.as_secs_f32())).unwrap_or("-".into());
         ui.label(trf!("{} reports, {} packets, last {age} ago", "{} rapports, {} paquets, dernier il y a {age}", v.reports, v.packets));

@@ -82,6 +82,9 @@ pub struct Settings {
 
     // --- Boutons ---
     pub button_layout: ButtonLayout,
+
+    // --- Périphérique vu par les jeux ---
+    pub virtual_device: crate::gamedev::Kind,
 }
 
 impl Default for Settings {
@@ -114,6 +117,7 @@ impl Default for Settings {
             pedal_invert: false,
             pedal_deadzone: 0.0,
             button_layout: ButtonLayout::G920,
+            virtual_device: crate::gamedev::Kind::Vjoy,
         }
     }
 }

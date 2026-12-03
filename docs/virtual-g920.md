@@ -1,0 +1,69 @@
+# G920 virtuel : plan
+
+But : proposer, à côté de vJoy, un **périphérique virtuel qui se présente comme un Logitech
+G920** (`046D:C262`), pour que les jeux récents reconnaissent un volant connu, et lui faire
+**annoncer une rotation de 270°** aux jeux qui la demandent.
+
+L'utilisateur choisit dans les réglages : **vJoy** ou **G920 virtuel**. Le côté récepteur
+(WinUSB, voyant, lecture du volant, commandes de force et de vibration) ne change pas.
+
+```
+récepteur → application → [ vJoy | G920 virtuel (WinUHid) ] → jeu
+jeu → effets → [ DLL vJoy | WinUHid ] → application → volant
+```
+
+## Briques
+
+| Brique | Rôle | Licence | Remarque |
+|---|---|---|---|
+| [WinUHid](https://github.com/cgutman/WinUHid) | pilote UMDF de périphérique HID virtuel ; API : créer un périphérique (VID, PID, descripteur), envoyer des rapports d'entrée, recevoir écritures et lectures (rapports de sortie, « features ») | MIT | pas de binaire publié : à compiler (Visual Studio + WDK) ; pilote signé en mode test : le mode test n'est nécessaire que pendant l'installation |
+| SteeringWheelEmulator | même idée (G920 / Fanatec virtuels) | non commerciale | lecture seule, aucune reprise de code |
+
+## Retour de force : deux voies
+
+**Voie A (à essayer d'abord) : G920 + retour de force HID standard (PID).**
+Le descripteur du périphérique virtuel déclare les commandes d'un G920 **et** une collection
+PID (Physical Interface Device). Sans logiciel Logitech installé, DirectInput passe alors par
+le pilote PID de Windows, qui envoie les effets sous forme de rapports HID au périphérique ;
+WinUHid nous les remet. C'est ce que fait vJoy en interne : on réutilise toute la traduction
+actuelle (`ffb.rs`), il faut seulement décoder les rapports PID nous-mêmes et répondre aux
+« features » (création d'effet, état de la mémoire d'effets).
+
+- Avantages : pas de DLL COM à écrire ; mêmes effets que vJoy ; code 100 % Rust côté application.
+- Risques : un jeu qui pilote le G920 par le SDK Logitech (G HUB) ne passera pas par là ;
+  G HUB installé pourrait s'attacher au périphérique virtuel (contournement connu : révision
+  matérielle différente dans l'identifiant).
+
+**Voie B (si A ne suffit pas) : descripteur exact du G920 + pilote d'effets DirectInput OEM.**
+DLL COM (`IDirectInputEffectDriver`) enregistrée pour `VID_046D&PID_C262`, qui reçoit les effets
+du jeu et les transmet à l'application. C'est la voie de SteeringWheelEmulator. Plus lourd
+(C++ ou Rust COM, enregistrement registre, sessions).
+
+## Rotation annoncée
+
+Les jeux qui utilisent le SDK Logitech lisent et règlent la plage de rotation
+(`LogiGetOperatingRange` / `LogiSetOperatingRange`). Objectif : répondre 270° et ignorer les
+demandes de changement. Chemin exact (HID++ vers le volant ou service Logitech) à établir ;
+sans réponse, le rapport variable de l'application reste la solution.
+
+## Étapes
+
+1. **Choix du périphérique dans le code** : interface commune « périphérique de jeu » (état des
+   commandes, réception des effets) ; vJoy en est la première implémentation. Réglage
+   `virtual_device` (vJoy par défaut).
+2. **WinUHid** : compiler le pilote et la DLL, ou réutiliser une version publiée si une apparaît ;
+   installation et désinstallation depuis la page d'accueil (mode test activé le temps de
+   l'installation, puis désactivé ; Secure Boot doit être désactivé pendant l'installation).
+3. **Descripteur** : commandes d'un G920 (direction 16 bits, pédales, boutons, croix) + collection
+   PID calquée sur celle de vJoy (types d'effets : constante, rampe, périodiques, conditions).
+4. **Décodage PID** dans l'application : rapports de sortie et « features » → les mêmes paquets
+   `Ffb` qu'aujourd'hui avec vJoy.
+5. **Essais** : un jeu DirectInput simple, puis un jeu qui connaît le G920 ; vérifier la
+   reconnaissance, le sens, les conditions.
+6. **Rotation annoncée** (SDK Logitech), puis voie B si nécessaire.
+
+## Points ouverts
+
+- Pas de binaire WinUHid publié : compilation nécessaire (WDK) ou distribution de notre propre build signé en mode test.
+- Mode test et Secure Boot pendant l'installation : à bien expliquer dans l'application.
+- Comportement exact des jeux qui connaissent le G920 face à un G920 qui déclare un retour de force PID.

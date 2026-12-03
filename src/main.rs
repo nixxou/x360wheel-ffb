@@ -6,6 +6,7 @@ mod config;
 mod diagnostics;
 mod engine;
 mod ffb;
+mod gamedev;
 mod journal;
 mod i18n;
 mod protocol;

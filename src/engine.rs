@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::{ButtonLayout, PedalMode, Settings};
 use crate::ffb::{GameEffect, GameFfb, Targets, WheelDriver};
+use crate::gamedev;
 use crate::journal;
 use crate::protocol::{self, button, Incoming, Packet, WheelState, SLOTS};
 use crate::receiver::{self, Receiver};
@@ -37,8 +38,8 @@ struct SlotRt {
     last_led: Option<Instant>,
     game: GameFfb,
     driver: WheelDriver,
-    vjoy: Option<vjoy::Device>,
-    vjoy_status: String,
+    device: Option<Box<dyn gamedev::GameDevice>>,
+    device_status: String,
     history: VecDeque<Sample>,
     rumble_override: Option<((f32, f32), Instant)>,
     last_buttons: u16,
@@ -61,7 +62,7 @@ pub struct SlotView {
     pub counts: Vec<(&'static str, u64)>,
     pub device_gain: f32,
     pub conditions_playing: Vec<&'static str>,
-    pub vjoy_status: String,
+    pub device_status: String,
     pub history: Vec<Sample>,
 }
 
@@ -98,7 +99,20 @@ impl Engine {
 
     /// Les réglages s'appliquent immédiatement, même pendant un jeu.
     pub fn set_settings(&self, s: Settings) {
-        *self.settings.lock().unwrap() = s;
+        let changed_device = {
+            let mut cur = self.settings.lock().unwrap();
+            let changed = cur.virtual_device != s.virtual_device;
+            *cur = s;
+            changed
+        };
+        if changed_device {
+            // Autre périphérique de jeu : on ferme l'actuel, le nouveau s'ouvre au prochain rapport.
+            for slot in &self.slots {
+                let mut s = slot.lock().unwrap();
+                s.device = None;
+                s.device_status.clear();
+            }
+        }
     }
 
     pub fn start(self: &Arc<Self>) -> Result<(), String> {
@@ -231,7 +245,7 @@ impl Engine {
                     }
                     s.connected = false;
                     s.driver.reset_link();
-                    if let Some(d) = &s.vjoy {
+                    if let Some(d) = &s.device {
                         d.reset();
                     }
                 }
@@ -242,7 +256,7 @@ impl Engine {
                         s.last_buttons = state.buttons;
                     }
                     let settings = self.settings.lock().unwrap().clone();
-                    self.feed_vjoy(slot, &mut s, &settings);
+                    self.feed_game_device(slot, &mut s, &settings);
                 }
                 Incoming::Ack(status) => {
                     if protocol::ack_rejected(status) {
@@ -265,30 +279,27 @@ impl Engine {
         }
     }
 
-    fn feed_vjoy(&self, slot: usize, s: &mut SlotRt, cfg: &Settings) {
-        if s.vjoy.is_none() {
-            if !s.vjoy_status.is_empty() {
+    fn feed_game_device(&self, slot: usize, s: &mut SlotRt, cfg: &Settings) {
+        if s.device.is_none() {
+            if !s.device_status.is_empty() {
                 return; // déjà essayé
             }
-            let rid = slot as u32 + 1;
-            match vjoy::get().and_then(|vj| vjoy::Device::acquire(vj, rid)) {
+            match gamedev::open(cfg.virtual_device, slot) {
                 Ok(d) => {
-                    s.vjoy_status = crate::trf!("mirrored to vJoy {rid}", "recopié sur vJoy {rid}");
-                    journal::push(crate::trf!("P{}: mirrored to vJoy {rid}", "J{} : recopié sur vJoy {rid}", slot + 1));
-                    s.vjoy = Some(d);
+                    s.device_status = d.description();
+                    journal::push(crate::trf!("P{}: {}", "J{} : {}", slot + 1, s.device_status));
+                    s.device = Some(d);
                 }
                 Err(e) => {
                     journal::push(crate::trf!("P{}: not mirrored ({e})", "J{} : pas de recopie ({e})", slot + 1));
-                    s.vjoy_status = e;
+                    s.device_status = e;
                     return;
                 }
             }
         }
-        let Some(dev) = &s.vjoy else { return };
+        let Some(dev) = &s.device else { return };
         let st = s.state;
-
-        let x = cfg.map_steering(st.steering as f32 / 32768.0);
-        dev.axis(vjoy::HID_X, vjoy::scale(x, -1.0, 1.0));
+        let mut out = gamedev::Output { steering: cfg.map_steering(st.steering as f32 / 32768.0), ..Default::default() };
 
         let pedal = |v: u8| {
             let p = v as f32 / 255.0;
@@ -297,8 +308,8 @@ impl Engine {
         };
         match cfg.pedal_mode {
             PedalMode::Separate => {
-                dev.axis(vjoy::HID_Y, vjoy::scale(pedal(st.throttle), 0.0, 1.0));
-                dev.axis(vjoy::HID_Z, vjoy::scale(pedal(st.brake), 0.0, 1.0));
+                out.axis_y = pedal(st.throttle);
+                out.axis_z = pedal(st.brake);
             }
             PedalMode::Combined => {
                 let thr = (st.throttle as f32 / 255.0 - cfg.pedal_deadzone).max(0.0) / (1.0 - cfg.pedal_deadzone);
@@ -307,8 +318,8 @@ impl Engine {
                 if cfg.pedal_invert {
                     y = 1.0 - y;
                 }
-                dev.axis(vjoy::HID_Y, vjoy::scale(y, 0.0, 1.0));
-                dev.axis(vjoy::HID_Z, vjoy::AXIS_MIN);
+                out.axis_y = y;
+                out.axis_z = 0.0;
             }
         }
 
@@ -323,9 +334,9 @@ impl Engine {
             ],
         };
         for (i, bit) in order.iter().enumerate() {
-            dev.button(i as u8 + 1, st.buttons & bit != 0);
+            out.buttons[i] = st.buttons & bit != 0;
         }
-        let pov = if st.buttons & button::UP != 0 {
+        out.pov = if st.buttons & button::UP != 0 {
             0
         } else if st.buttons & button::RIGHT != 0 {
             1
@@ -336,7 +347,7 @@ impl Engine {
         } else {
             -1
         };
-        dev.pov(pov);
+        dev.send(&out);
     }
 
     fn on_ffb(&self, rid: u32, p: Ffb) {
@@ -415,7 +426,7 @@ impl Engine {
             counts: s.game.counts.iter().map(|(k, v)| (*k, *v)).collect(),
             device_gain: s.game.device_gain,
             conditions_playing: s.driver.conditions_playing(),
-            vjoy_status: s.vjoy_status.clone(),
+            device_status: s.device_status.clone(),
             history: s.history.iter().copied().collect(),
         }
     }
