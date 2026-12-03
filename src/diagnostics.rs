@@ -70,6 +70,8 @@ pub struct Overview {
     pub vigem: bool,
     pub g920: G920State,
     pub g920_text: String,
+    /// Le pilote WinUHid livré est plus récent que celui installé (réinstallation conseillée).
+    pub winuhid_update: bool,
     /// Prérequis du G920 virtuel, vérifiés un par un pour l'affichage.
     pub winuhid_built: bool,
     pub winuhid_installed: bool,
@@ -162,6 +164,31 @@ fn winuhid_installed() -> bool {
             .and_then(|d| d.get_value::<Vec<String>, _>("HardwareID"))
             .is_ok_and(|ids| ids.iter().any(|i| i.eq_ignore_ascii_case("Root\\WinUHid")))
     })
+}
+
+/// Pilote WinUHid installé différent de celui livré avec l'application (une nouvelle version
+/// est disponible). On retrouve le paquet installé par le registre : périphérique Root\WinUHid,
+/// sa clé de classe (InfPath : oemNN.inf), puis son dossier dans le magasin de pilotes ; et on
+/// compare sa DLL à celle livrée. Faux si l'un des deux est introuvable.
+pub fn winuhid_update_available() -> bool {
+    let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    let Some(bundled) = crate::system::find_near_exe("build/winuhid/WinUHidDriver.dll") else { return false };
+    let Ok(root) = hklm.open_subkey(r"SYSTEM\CurrentControlSet\Enum\ROOT\SYSTEM") else { return false };
+    let driver = root.enum_keys().flatten().find_map(|k| {
+        let d = root.open_subkey(&k).ok()?;
+        let ids: Vec<String> = d.get_value("HardwareID").ok()?;
+        ids.iter().any(|i| i.eq_ignore_ascii_case(r"Root\WinUHid")).then(|| d.get_value::<String, _>("Driver").ok()).flatten()
+    });
+    let Some(driver) = driver else { return false };
+    let Ok(inf) = hklm.open_subkey(format!(r"SYSTEM\CurrentControlSet\Control\Class\{driver}")).and_then(|k| k.get_value::<String, _>("InfPath")) else { return false };
+    let Ok(pkgs) = hklm.open_subkey(format!(r"SYSTEM\DriverDatabase\DriverInfFiles\{inf}")).and_then(|k| k.get_value::<Vec<String>, _>("")) else { return false };
+    let Some(pkg) = pkgs.first() else { return false };
+    let windir = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
+    let installed = windir.join(r"System32\DriverStore\FileRepository").join(pkg).join("WinUHidDriver.dll");
+    match (std::fs::read(&installed), std::fs::read(&bundled)) {
+        (Ok(a), Ok(b)) => a != b,
+        _ => false,
+    }
 }
 
 fn g920_status() -> (G920State, String) {
@@ -387,9 +414,20 @@ pub fn run(receiver_in_use: bool, outputs: crate::config::Outputs) -> Overview {
         }
     }
 
+    let winuhid_update = winuhid_update_available();
+    if winuhid_update {
+        details.push(check(
+            Level::Warning,
+            tr!("WinUHid driver version", "Version du pilote WinUHid"),
+            tr!("a newer driver comes with the application", "un pilote plus récent est livré avec l'application"),
+            tr!("Uninstall WinUHid, then install it again.", "Désinstallez WinUHid, puis réinstallez-le."),
+        ));
+    }
+
     Overview {
         outputs,
         vigem,
+        winuhid_update,
         g920,
         g920_text,
         winuhid_built: crate::winuhid::dll_candidates().iter().any(|p| p.exists()),

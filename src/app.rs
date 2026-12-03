@@ -737,6 +737,15 @@ impl App {
                 "Les jeux voient un Logitech G920 (046D:C262) avec retour de force. Il faut le pilote WinUHid, le mode test de Windows pendant son installation, et l'application lancée en administrateur."
             )).weak());
             requirement_list(ui, &g920_requirements(ov));
+            if ov.winuhid_installed && ov.winuhid_update {
+                ui.colored_label(
+                    ORANGE,
+                    tr!(
+                        "A newer WinUHid driver comes with this version of the application. Reinstalling it is recommended (Uninstall WinUHid, then install it again); the installed one keeps working meanwhile.",
+                        "Un pilote WinUHid plus récent est livré avec cette version de l'application. Sa réinstallation est conseillée (Désinstaller WinUHid, puis l'installer à nouveau) ; celui installé continue de fonctionner en attendant."
+                    ),
+                );
+            }
             if self.restart_needed {
                 ui.horizontal(|ui| {
                     ui.colored_label(ORANGE, tr!("Windows must restart for the test mode change.", "Windows doit redémarrer pour le changement de mode test."));
