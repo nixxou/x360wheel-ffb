@@ -107,6 +107,13 @@ pub fn start(index: u8) -> Packet {
     ffb(&[0x0b, 0x08, 0x00, index])
 }
 
+/// Démarre `start_index` et arrête `stop_index` dans le même paquet (une action par octet
+/// d'index : 2 = démarrer pour le premier, 1 = arrêter pour le second). Mesuré : relance sans
+/// coupure ni doublement de la force.
+pub fn swap(start_index: u8, stop_index: u8) -> Packet {
+    ffb(&[0x0b, 0x18, 0x00, start_index, stop_index])
+}
+
 pub fn stop(index: u8) -> Packet {
     ffb(&[0x0b, 0x04, 0x00, index])
 }

@@ -4,8 +4,8 @@
 //! Choix établis par mesures (2-3 décembre 2026) :
 //! - un seul effet par type sur le volant, créé une fois puis mis à jour (la mémoire d'effets
 //!   du volant se remplit après 55 à 110 créations) ;
-//! - durée `ff` (4,5 s mesurés ici, 2,55-2,7 s selon X360TrueWireless) relancée par arrêt +
-//!   démarrage toutes les 2 s : si l'application
+//! - durée `ff` (4,3 s mesurés le 3 décembre ; 2,55-2,7 s selon X360TrueWireless) relancée
+//!   toutes les 2 s sans coupure, par permutation avec un effet jumeau : si l'application
 //!   plante, le volant s'arrête seul ;
 //! - autocentrage coupé tant que le jeu a des effets chargés, rétabli ensuite ;
 //! - convention DirectInput : force constante négative = droite.
@@ -22,6 +22,8 @@ const STOP_AFTER_ZERO: Duration = Duration::from_millis(500);
 
 /// Index des effets sur le volant.
 const IDX_CONSTANT: u8 = 1;
+/// Effet jumeau de chaque effet (constante 6, conditions 7 à 10), pour les relances.
+const TWIN_OFFSET: u8 = 5;
 const CONDITION_TYPES: [(u32, u8); 4] = [
     (vjoy::ET_SPRING, protocol::TYPE_SPRING),
     (vjoy::ET_DAMPER, protocol::TYPE_DAMPER),
@@ -406,6 +408,16 @@ struct WheelEffect {
     playing: bool,
     sent: Option<Packet>,
     last_start: Option<Instant>,
+    /// Le jumeau existe aussi sur le volant.
+    twin_created: bool,
+    /// C'est le jumeau qui joue.
+    twin: bool,
+}
+
+impl WheelEffect {
+    fn index(&self, base: u8) -> u8 {
+        if self.twin { base + TWIN_OFFSET } else { base }
+    }
 }
 
 /// État du volant tel que l'application l'a réglé, et commandes à lui envoyer.
@@ -536,17 +548,18 @@ impl WheelDriver {
         }
         if force != 0 || self.constant.playing {
             self.ensure(None, out);
-            let p = protocol::constant(IDX_CONSTANT, force);
+            let index = self.constant.index(IDX_CONSTANT);
+            let p = protocol::constant(index, force);
             if self.constant.sent != Some(p) {
                 out.push(p);
                 self.constant.sent = Some(p);
             }
             let idle = self.last_nonzero.is_none_or(|l| now - l > STOP_AFTER_ZERO);
             if force == 0 && self.constant.playing && idle {
-                out.push(protocol::stop(IDX_CONSTANT));
+                out.push(protocol::stop(index));
                 self.constant.playing = false;
             } else {
-                Self::play(&mut self.constant, IDX_CONSTANT, force != 0, now, out);
+                Self::play(&mut self.constant, IDX_CONSTANT, protocol::TYPE_CONSTANT, force != 0, now, out, &mut self.created_count);
             }
         }
         self.output = force;
@@ -556,16 +569,16 @@ impl WheelDriver {
             match t.conditions[i] {
                 Some(c) => {
                     self.ensure(Some(i), out);
-                    let index = 2 + i as u8;
-                    let p = protocol::condition(index, &c);
+                    let base = 2 + i as u8;
+                    let p = protocol::condition(self.conditions[i].index(base), &c);
                     if self.conditions[i].sent != Some(p) {
                         out.push(p);
                         self.conditions[i].sent = Some(p);
                     }
-                    Self::play(&mut self.conditions[i], index, true, now, out);
+                    Self::play(&mut self.conditions[i], base, CONDITION_TYPES[i].1, true, now, out, &mut self.created_count);
                 }
                 None if self.conditions[i].playing => {
-                    out.push(protocol::stop(2 + i as u8));
+                    out.push(protocol::stop(self.conditions[i].index(2 + i as u8)));
                     self.conditions[i].playing = false;
                 }
                 None => {}
@@ -609,15 +622,32 @@ impl WheelDriver {
     }
 
     /// Démarre l'effet s'il doit jouer, et le relance avant que sa durée n'expire.
-    fn play(eff: &mut WheelEffect, index: u8, active: bool, now: Instant, out: &mut Vec<Packet>) {
+    fn play(eff: &mut WheelEffect, base: u8, kind: u8, active: bool, now: Instant, out: &mut Vec<Packet>, created: &mut u32) {
+        let index = eff.index(base);
         if active && !eff.playing {
             out.push(protocol::start(index));
             eff.playing = true;
             eff.last_start = Some(now);
         } else if eff.playing && eff.last_start.is_none_or(|l| now - l > REFRESH) {
-            // Un démarrage pendant la lecture ne remet pas la durée à zéro (mesuré).
-            out.push(protocol::stop(index));
-            out.push(protocol::start(index));
+            // Mesuré : un démarrage ou une nouvelle création pendant la lecture ne remet pas la
+            // durée à zéro, et arrêt + démarrage coupe la force un instant (à-coup ressenti).
+            // Le jumeau, réglé pareil, démarre et l'actuel s'arrête dans le même paquet.
+            let twin = if eff.twin { base } else { base + TWIN_OFFSET };
+            if !eff.twin_created {
+                out.push(protocol::create(twin, kind));
+                if kind == protocol::TYPE_CONSTANT {
+                    out.push(protocol::envelope_zero(twin));
+                }
+                eff.twin_created = true;
+                *created += 1;
+            }
+            if let Some(mut p) = eff.sent {
+                p[5] = twin;
+                out.push(p);
+                eff.sent = Some(p);
+            }
+            out.push(protocol::swap(twin, index));
+            eff.twin = !eff.twin;
             eff.last_start = Some(now);
         }
     }
@@ -627,12 +657,15 @@ impl WheelDriver {
         // Commande globale « arrêter tous les effets », puis chaque effet connu par sécurité.
         out.push(protocol::device(protocol::STOP_ALL_EFFECTS));
         if self.constant.created {
-            out.push(protocol::constant(IDX_CONSTANT, 0));
+            out.push(protocol::constant(self.constant.index(IDX_CONSTANT), 0));
             out.push(protocol::stop(IDX_CONSTANT));
+            if self.constant.twin_created {
+                out.push(protocol::stop(IDX_CONSTANT + TWIN_OFFSET));
+            }
         }
         for i in 0..4 {
             if self.conditions[i].playing {
-                out.push(protocol::stop(2 + i as u8));
+                out.push(protocol::stop(self.conditions[i].index(2 + i as u8)));
             }
         }
         if self.rumble_sent != (0, 0) {
@@ -696,14 +729,28 @@ mod tests {
         let mut out = Vec::new();
         d.tick(t0, &g.targets(t0, &s), true, &s, &mut out);
         out.clear();
-        let t1 = t0 + Duration::from_millis(3100);
+        // Première relance : création du jumeau (index 6), même force, permutation en un paquet.
+        let t1 = t0 + Duration::from_millis(2100);
         d.tick(t1, &g.targets(t1, &s), true, &s, &mut out);
-        assert_eq!(hex(&out).len(), 2, "arrêt + démarrage pour relancer la durée");
-        g.handle(Ffb::Op { index: 1, op: vjoy::EFF_STOP }, t1);
+        assert_eq!(
+            hex(&out),
+            [
+                "00 01 0f c0 02 06 05 01 ff ff 00 01",
+                "00 01 0f c0 03 06 00 00 00 00 00 00",
+                "00 01 0f c0 08 06 28 00 00 00 00 00",
+                "00 01 0f c0 0b 18 00 06 01 00 00 00",
+            ]
+        );
+        // Deuxième relance : retour sur l'index 1, déjà créé.
         out.clear();
-        let t2 = t1 + Duration::from_millis(600);
+        let t2 = t1 + Duration::from_millis(2100);
         d.tick(t2, &g.targets(t2, &s), true, &s, &mut out);
-        assert!(hex(&out).iter().any(|p| p.starts_with("00 01 0f c0 0b 04")));
+        assert_eq!(hex(&out), ["00 01 0f c0 08 01 28 00 00 00 00 00", "00 01 0f c0 0b 18 00 01 06 00 00 00"]);
+        g.handle(Ffb::Op { index: 1, op: vjoy::EFF_STOP }, t2);
+        out.clear();
+        let t3 = t2 + Duration::from_millis(600);
+        d.tick(t3, &g.targets(t3, &s), true, &s, &mut out);
+        assert!(hex(&out).iter().any(|p| p.starts_with("00 01 0f c0 0b 04 00 01")));
         assert_eq!(d.output, 0);
     }
 
