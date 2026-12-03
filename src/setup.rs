@@ -395,6 +395,80 @@ pub fn vjoy_configured_devices() -> Vec<u32> {
         .collect()
 }
 
+fn vjoy_hidden_file() -> PathBuf {
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("x360wheel-ffb").join("vjoy-hidden.txt")
+}
+
+/// Une seule opération vJoyConfig à la fois (retrait et remise peuvent se suivre de près).
+static VJOY_SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn run_vjoy_config(args: &[String]) -> i32 {
+    let exe = crate::vjoy::dll_path().with_file_name("vJoyConfig.exe");
+    std::process::Command::new(&exe)
+        .args(args)
+        .creation_flags(0x0800_0000)
+        .output()
+        .map(|o| o.status.code().unwrap_or(-1))
+        .unwrap_or(-1)
+}
+
+/// Mode G920 (application en administrateur) : nos périphériques vJoy (11 à 14) sont retirés le
+/// temps de la session, pour qu'un jeu ne choisisse pas un « volant vJoy » immobile, ni ne lui
+/// envoie ses effets. Les numéros retirés sont notés pour être recréés, même après un plantage.
+/// vJoy 1 à 10 ne sont pas touchés (autres logiciels).
+pub fn hide_our_vjoy() {
+    std::thread::spawn(|| {
+        let _g = VJOY_SESSION.lock().unwrap_or_else(|e| e.into_inner());
+        let ours: Vec<u32> = vjoy_configured_devices().into_iter().filter(|r| crate::vjoy::slot_for_device(*r).is_some()).collect();
+        if ours.is_empty() {
+            return;
+        }
+        let mut noted: Vec<u32> = std::fs::read_to_string(vjoy_hidden_file()).unwrap_or_default().split_whitespace().filter_map(|n| n.parse().ok()).collect();
+        for r in &ours {
+            if !noted.contains(r) {
+                noted.push(*r);
+            }
+        }
+        let f = vjoy_hidden_file();
+        let _ = std::fs::create_dir_all(f.parent().unwrap_or(std::path::Path::new(".")));
+        if std::fs::write(&f, noted.iter().map(u32::to_string).collect::<Vec<_>>().join(" ")).is_err() {
+            return; // sans note, on ne retire rien : on ne saurait pas les recréer
+        }
+        let mut args = vec!["-d".to_string()];
+        args.extend(ours.iter().map(u32::to_string));
+        let code = run_vjoy_config(&args);
+        let list = ours.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+        crate::journal::push(trf!(
+            "G920 mode: vJoy {list} removed for the session (code {code})",
+            "Mode G920 : vJoy {list} retiré pour la session (code {code})"
+        ));
+    });
+}
+
+/// Recrée les périphériques vJoy retirés par [`hide_our_vjoy`] (fin de session G920, ou au
+/// lancement après un plantage). Application en administrateur.
+pub fn restore_our_vjoy() {
+    std::thread::spawn(|| {
+        let _g = VJOY_SESSION.lock().unwrap_or_else(|e| e.into_inner());
+        let f = vjoy_hidden_file();
+        let Ok(text) = std::fs::read_to_string(&f) else { return };
+        let ids: Vec<u32> = text.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+        for rid in &ids {
+            let args: Vec<String> = vjoy_args(*rid).split_whitespace().map(String::from).collect();
+            run_vjoy_config(&args);
+        }
+        let configured = vjoy_configured_devices();
+        let missing: Vec<u32> = ids.iter().copied().filter(|r| !configured.contains(r)).collect();
+        let list = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+        if missing.is_empty() {
+            let _ = std::fs::remove_file(&f);
+            crate::journal::push(trf!("vJoy {list} recreated", "vJoy {list} recréé"));
+        } else {
+            crate::journal::push(trf!("vJoy {list}: not all recreated, will retry", "vJoy {list} : pas tous recréés, nouvel essai plus tard"));
+        }
+    });
+}
+
 /// Désinstallation de vJoy (application en administrateur, `--uninstall-vjoy`) : on retire
 /// nos périphériques (11 à 14) ; le pilote n'est retiré que si aucun autre périphérique vJoy
 /// n'existe, pour ne pas casser ceux qu'un autre logiciel ou l'utilisateur a créés.

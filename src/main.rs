@@ -69,8 +69,10 @@ fn main() -> eframe::Result<()> {
     journal::init();
     journal::push(format!("x360wheel-ffb {}", env!("CARGO_PKG_VERSION")));
     if system::is_elevated() {
-        // Pilote G920 resté inscrit après un plantage : réglages d'origine restaurés.
+        // Pilote G920 resté inscrit après un plantage : réglages d'origine restaurés, et nos
+        // vJoy retirés pour la session recréés.
         oemreg::end();
+        setup::restore_our_vjoy();
     }
     let (config, load_error) = config::Config::load();
     i18n::set(config.language);

@@ -1510,6 +1510,13 @@ fn wheel_card(ui: &mut egui::Ui, n: usize, v: &SlotView) {
         });
         ui.label(tr!("Packets received:", "Paquets reçus :"));
         ui.label(v.counts.iter().map(|(k, c)| format!("{k} ×{c}")).collect::<Vec<_>>().join(", "));
+        ui.label(trf!(
+            "Received from: vJoy ×{}, G920 driver (DirectInput) ×{}, HID++ ×{}",
+            "Reçus de : vJoy ×{}, pilote G920 (DirectInput) ×{}, HID++ ×{}",
+            v.sources[0],
+            v.sources[1],
+            v.sources[2]
+        ));
     });
 }
 

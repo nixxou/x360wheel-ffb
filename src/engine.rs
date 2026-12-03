@@ -46,6 +46,18 @@ struct SlotRt {
     history: VecDeque<Sample>,
     rumble_override: Option<((f32, f32), Instant)>,
     last_buttons: u16,
+    /// Paquets de retour de force reçus par source (voir [`FfbSource`]).
+    sources: [u64; 3],
+}
+
+/// D'où viennent les effets d'un jeu.
+#[derive(Clone, Copy)]
+enum FfbSource {
+    Vjoy = 0,
+    /// Pilote d'effets OEM du G920 virtuel (DirectInput).
+    Oem = 1,
+    /// HID++ du G920 virtuel (applications qui pilotent le volant directement).
+    Hidpp = 2,
 }
 
 /// Ce que l'interface affiche pour un volant.
@@ -64,6 +76,8 @@ pub struct SlotView {
     pub created: u32,
     pub effects: Vec<(u8, GameEffect)>,
     pub counts: Vec<(&'static str, u64)>,
+    /// Paquets reçus : vJoy, pilote G920 (DirectInput), HID++.
+    pub sources: [u64; 3],
     pub device_gain: f32,
     pub conditions_playing: Vec<&'static str>,
     pub device_status: String,
@@ -162,21 +176,28 @@ impl Engine {
     }
 
     fn start_inner(self: &Arc<Self>) -> Result<(), String> {
-        let vj = vjoy::get().map_err(|e| crate::trf!("vJoy unavailable: {e}", "vJoy indisponible : {e}"))?;
-        if !vj.enabled() {
-            return Err(crate::tr!("vJoy is disabled", "vJoy est désactivé").into());
+        let vjoy_mode = self.settings.lock().unwrap().virtual_device == gamedev::Kind::Vjoy;
+        // vJoy n'est exigé qu'en mode vJoy ; en mode G920, ses effets sont ignorés.
+        match vjoy::get() {
+            Ok(vj) if vj.enabled() => {
+                // vJoy ne permet qu'une fonction de rappel : elle passe par une route vers le moteur actif.
+                let route = FFB_ROUTE.get_or_init(|| {
+                    let route = Mutex::new(Weak::new());
+                    vj.register_ffb(Arc::new(|rid, p| {
+                        if let (Some(engine), Some(slot)) = (FFB_ROUTE.get().and_then(|r| r.lock().unwrap().upgrade()), vjoy::slot_for_device(rid)) {
+                            if engine.settings.lock().unwrap().virtual_device == gamedev::Kind::Vjoy {
+                                engine.on_ffb(slot, p, FfbSource::Vjoy);
+                            }
+                        }
+                    }));
+                    route
+                });
+                *route.lock().unwrap() = Arc::downgrade(self);
+            }
+            Ok(_) if vjoy_mode => return Err(crate::tr!("vJoy is disabled", "vJoy est désactivé").into()),
+            Err(e) if vjoy_mode => return Err(crate::trf!("vJoy unavailable: {e}", "vJoy indisponible : {e}")),
+            _ => {}
         }
-        // vJoy ne permet qu'une fonction de rappel : elle passe par une route vers le moteur actif.
-        let route = FFB_ROUTE.get_or_init(|| {
-            let route = Mutex::new(Weak::new());
-            vj.register_ffb(Arc::new(|rid, p| {
-                if let (Some(engine), Some(slot)) = (FFB_ROUTE.get().and_then(|r| r.lock().unwrap().upgrade()), vjoy::slot_for_device(rid)) {
-                    engine.on_ffb(slot, p);
-                }
-            }));
-            route
-        });
-        *route.lock().unwrap() = Arc::downgrade(self);
 
         let weak = Arc::downgrade(self);
         let handler: receiver::Handler = Arc::new(move |slot, data| {
@@ -257,6 +278,7 @@ impl Engine {
             Ok(_) => self.oem_registered.store(true, Ordering::SeqCst),
             Err(e) => journal::push(e),
         }
+        crate::setup::hide_our_vjoy();
         match crate::oem::Host::open() {
             Ok(h) => *self.oem.lock().unwrap() = Some(h),
             Err(e) => journal::push(crate::trf!("G920 force feedback queue unavailable: {e}", "File du retour de force G920 indisponible : {e}")),
@@ -267,6 +289,7 @@ impl Engine {
         drop(self.oem.lock().unwrap().take());
         if self.oem_registered.swap(false, Ordering::SeqCst) {
             crate::oemreg::end();
+            crate::setup::restore_our_vjoy();
         }
     }
 
@@ -288,7 +311,9 @@ impl Engine {
         };
         for (slot, p) in msgs {
             if slot < SLOTS {
-                self.slots[slot].lock().unwrap().game.handle(p, now);
+                let mut s = self.slots[slot].lock().unwrap();
+                s.sources[FfbSource::Oem as usize] += 1;
+                s.game.handle(p, now);
             }
         }
     }
@@ -381,7 +406,7 @@ impl Engine {
             let me = self.me.clone();
             let sink: gamedev::FfbSink = Arc::new(move |p| {
                 if let Some(engine) = me.upgrade() {
-                    engine.on_ffb(slot, p);
+                    engine.on_ffb(slot, p, FfbSource::Hidpp);
                 }
             });
             match gamedev::open(cfg.virtual_device, slot, sink, cfg.rotation.round() as u16) {
@@ -476,9 +501,11 @@ impl Engine {
     }
 
     /// Effet envoyé par le jeu au périphérique du volant `slot`.
-    fn on_ffb(&self, slot: usize, p: Ffb) {
+    fn on_ffb(&self, slot: usize, p: Ffb, source: FfbSource) {
         if slot < SLOTS {
-            self.slots[slot].lock().unwrap().game.handle(p, Instant::now());
+            let mut s = self.slots[slot].lock().unwrap();
+            s.sources[source as usize] += 1;
+            s.game.handle(p, Instant::now());
         }
     }
 
@@ -557,6 +584,7 @@ impl Engine {
             created: s.driver.created_count,
             effects: s.game.effects.iter().map(|(k, v)| (*k, v.clone())).collect(),
             counts: s.game.counts.iter().map(|(k, v)| (*k, *v)).collect(),
+            sources: s.sources,
             device_gain: s.game.device_gain,
             conditions_playing: s.driver.conditions_playing(),
             device_status: s.device_status.clone(),
