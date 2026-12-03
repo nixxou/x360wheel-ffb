@@ -67,6 +67,11 @@ pub struct Settings {
     pub steering_gamma: f32,
     /// Zone morte au centre, fraction de la course (0 à 0,2).
     pub steering_deadzone: f32,
+    /// Quand le jeu suppose une rotation plus grande : rapport réel au centre, puis rapport
+    /// qui s'accélère pour atteindre quand même le braquage complet en butée.
+    pub full_lock: bool,
+    /// Progressivité du rapport variable (2 à 6) : plus haut = rapport réel gardé plus loin.
+    pub full_lock_exponent: f32,
 
     // --- Pédales ---
     pub pedal_mode: PedalMode,
@@ -103,6 +108,8 @@ impl Default for Settings {
             game_rotation: 270.0,
             steering_gamma: 1.0,
             steering_deadzone: 0.0,
+            full_lock: true,
+            full_lock_exponent: 3.0,
             pedal_mode: PedalMode::Separate,
             pedal_invert: false,
             pedal_deadzone: 0.0,
@@ -112,6 +119,28 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Rapport réel au centre : rotation du volant / rotation supposée par le jeu.
+    pub fn center_ratio(&self) -> f32 {
+        (self.rotation / self.game_rotation).min(1.0)
+    }
+
+    /// Angle du volant (-1 à 1) vers l'axe envoyé au jeu (-1 à 1) : zone morte, courbe de
+    /// sensibilité, puis rapport (fixe, ou variable pour garder le braquage complet).
+    pub fn map_steering(&self, x: f32) -> f32 {
+        let x = x.clamp(-1.0, 1.0);
+        let dz = self.steering_deadzone;
+        let mut a = if x.abs() < dz { 0.0 } else { (x.abs() - dz) / (1.0 - dz) };
+        a = a.powf(self.steering_gamma);
+        let r = self.center_ratio();
+        a = if self.full_lock && r < 1.0 {
+            // Pente r au centre, 1 en butée : y = r·a + (1 − r)·a^n.
+            r * a + (1.0 - r) * a.powf(self.full_lock_exponent)
+        } else {
+            a * r
+        };
+        x.signum() * a.min(1.0)
+    }
+
     /// Ramène chaque valeur dans sa plage (fichier modifié à la main, profil ancien).
     pub fn sanitized(mut self) -> Self {
         self.max_force = self.max_force.clamp(1, 127);
@@ -128,6 +157,7 @@ impl Settings {
         self.game_rotation = self.game_rotation.clamp(90.0, 1080.0);
         self.steering_gamma = self.steering_gamma.clamp(0.3, 4.0);
         self.steering_deadzone = self.steering_deadzone.clamp(0.0, 0.2);
+        self.full_lock_exponent = self.full_lock_exponent.clamp(2.0, 6.0);
         self.pedal_deadzone = self.pedal_deadzone.clamp(0.0, 0.3);
         self
     }
@@ -208,6 +238,19 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variable_ratio_keeps_full_lock_and_real_ratio_at_center() {
+        let s = Settings { rotation: 270.0, game_rotation: 900.0, ..Default::default() };
+        assert!((s.map_steering(1.0) - 1.0).abs() < 1e-6);
+        assert!((s.map_steering(-1.0) + 1.0).abs() < 1e-6);
+        // Au centre, la pente vaut le rapport réel 0,3.
+        assert!((s.map_steering(0.01) / 0.01 - 0.3).abs() < 0.01);
+        let fixed = Settings { full_lock: false, ..s.clone() };
+        assert!((fixed.map_steering(1.0) - 0.3).abs() < 1e-6);
+        let plain = Settings::default();
+        assert!((plain.map_steering(0.5) - 0.5).abs() < 1e-6);
+    }
 
     #[test]
     fn round_trip_and_missing_fields() {

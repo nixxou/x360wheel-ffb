@@ -287,12 +287,7 @@ impl Engine {
         let Some(dev) = &s.vjoy else { return };
         let st = s.state;
 
-        // Direction : zone morte, courbe, rotation supposée par le jeu.
-        let mut x = st.steering as f32 / 32768.0;
-        let dz = cfg.steering_deadzone;
-        x = if x.abs() < dz { 0.0 } else { x.signum() * (x.abs() - dz) / (1.0 - dz) };
-        x = x.signum() * x.abs().powf(cfg.steering_gamma);
-        x *= (cfg.rotation / cfg.game_rotation).min(1.0);
+        let x = cfg.map_steering(st.steering as f32 / 32768.0);
         dev.axis(vjoy::HID_X, vjoy::scale(x, -1.0, 1.0));
 
         let pedal = |v: u8| {

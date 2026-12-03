@@ -489,6 +489,11 @@ impl App {
 
     fn settings(&mut self, ui: &mut egui::Ui) {
         let before = self.edit.clone();
+        // Position actuelle du premier volant connecté, pour la courbe de direction.
+        let wheel_x = (0..SLOTS)
+            .map(|n| self.engine.view(n))
+            .find(|v| v.connected)
+            .map(|v| v.state.steering as f32 / 32768.0);
         let mut save_app = false;
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.collapsing(RichText::new(tr!("Application", "Application")).strong(), |ui| {
@@ -538,13 +543,31 @@ impl App {
                 ui.add(egui::Slider::new(&mut s.shock_ms, 20..=1000).text(tr!("pulse length (ms)", "durée de l'impulsion (ms)")));
             });
             ui.collapsing(RichText::new(tr!("Steering", "Direction")).strong(), |ui| {
+                ui.label(RichText::new(tr!(
+                    "This wheel turns about 270°, many games expect 900°. Tell the application what the game expects: it then keeps a realistic ratio around the center and speeds it up near the stops so that full lock is still reached.",
+                    "Ce volant tourne d'environ 270°, beaucoup de jeux attendent 900°. Indiquez ce que le jeu attend : l'application garde alors un rapport réaliste autour du centre et l'accélère près des butées pour atteindre quand même le braquage complet."
+                )).weak());
                 ui.add(egui::Slider::new(&mut s.rotation, 90.0..=1080.0).text(tr!("wheel rotation (°)", "rotation du volant (°)")))
                     .on_hover_text(tr!("Real lock-to-lock rotation: about 270° for this wheel.", "Rotation réelle de butée à butée : environ 270° pour ce volant."));
-                ui.add(egui::Slider::new(&mut s.game_rotation, 90.0..=1080.0).text(tr!("rotation assumed by the game (°)", "rotation supposée par le jeu (°)")))
-                    .on_hover_text(tr!("If the game assumes a 900° wheel, set 900: small moves feel natural, but full lock is no longer reached.", "Si le jeu suppose un volant de 900°, mettez 900 : les petits mouvements deviennent naturels, mais le braquage maximal n'est plus atteint."));
+                ui.horizontal(|ui| {
+                    ui.add(egui::Slider::new(&mut s.game_rotation, 90.0..=1080.0).text(tr!("rotation expected by the game (°)", "rotation attendue par le jeu (°)")))
+                        .on_hover_text(tr!("Usually in the game's wheel settings (« steering rotation », « wheel range »). 900 for most games tuned for Logitech wheels.", "Souvent dans les réglages volant du jeu (« rotation », « wheel range »). 900 pour la plupart des jeux réglés pour les volants Logitech."));
+                    for preset in [270.0, 540.0, 900.0] {
+                        if ui.small_button(format!("{preset:.0}°")).clicked() {
+                            s.game_rotation = preset;
+                        }
+                    }
+                });
+                ui.add_enabled_ui(s.game_rotation > s.rotation, |ui| {
+                    ui.checkbox(&mut s.full_lock, tr!("Variable ratio: keep full lock", "Rapport variable : garder le braquage complet"))
+                        .on_hover_text(tr!("Off: fixed real ratio, natural but full lock is never reached.", "Désactivé : rapport réel fixe, naturel mais le braquage complet n'est jamais atteint."));
+                    ui.add_enabled(s.full_lock, egui::Slider::new(&mut s.full_lock_exponent, 2.0..=6.0).text(tr!("progressivity", "progressivité")))
+                        .on_hover_text(tr!("Higher = the realistic ratio is kept further from the center, and the speed-up near the stops is sharper.", "Plus haut = le rapport réaliste est gardé plus loin du centre, et l'accélération près des butées est plus franche."));
+                });
                 ui.add(egui::Slider::new(&mut s.steering_gamma, 0.3..=4.0).text(tr!("sensitivity curve", "courbe de sensibilité")))
-                    .on_hover_text(tr!("1 = linear. Above 1: softer around the center, full lock still reached.", "1 = linéaire. Au-dessus de 1 : plus doux au centre, braquage complet toujours atteint."));
+                    .on_hover_text(tr!("1 = linear. Above 1: softer around the center.", "1 = linéaire. Au-dessus de 1 : plus doux au centre."));
                 ui.add(egui::Slider::new(&mut s.steering_deadzone, 0.0..=0.2).text(tr!("center dead zone", "zone morte au centre")));
+                steering_preview(ui, s, wheel_x);
             });
             ui.collapsing(RichText::new(tr!("Pedals", "Pédales")).strong(), |ui| {
                 ui.radio_value(&mut s.pedal_mode, PedalMode::Separate, tr!("Separate: Y throttle, Z brake", "Séparées : Y accélérateur, Z frein"));
@@ -885,6 +908,49 @@ fn wheel_card(ui: &mut egui::Ui, n: usize, v: &SlotView) {
         ui.label(tr!("Packets received:", "Paquets reçus :"));
         ui.label(v.counts.iter().map(|(k, c)| format!("{k} ×{c}")).collect::<Vec<_>>().join(", "));
     });
+}
+
+/// Courbe de direction : angle du vrai volant (abscisse) → angle dans le jeu (ordonnée),
+/// avec la position actuelle du volant.
+fn steering_preview(ui: &mut egui::Ui, s: &Settings, wheel_x: Option<f32>) {
+    let half_wheel = s.rotation as f64 / 2.0;
+    let half_game = s.game_rotation as f64 / 2.0;
+    let curve: Vec<[f64; 2]> = (0..=100)
+        .map(|i| {
+            let x = i as f32 / 100.0;
+            [x as f64 * half_wheel, s.map_steering(x) as f64 * half_game]
+        })
+        .collect();
+    let one_to_one: Vec<[f64; 2]> = vec![[0.0, 0.0], [half_wheel, half_wheel.min(half_game)]];
+    // Degrés dans le jeu pour un degré du vrai volant, au centre et en butée.
+    let slope = |x: f32| {
+        let h = 0.005;
+        ((s.map_steering(x) - s.map_steering(x - h)) / h) as f64 * half_game / half_wheel
+    };
+    ui.label(trf!(
+        "Near the center: 1° of the wheel = {:.1}° in the game. Near the stops: 1° = {:.1}°. At full lock: {:.0}° of the game's {:.0}°.",
+        "Au centre : 1° du volant = {:.1}° dans le jeu. Près des butées : 1° = {:.1}°. En butée : {:.0}° sur les {:.0}° du jeu.",
+        slope(0.02),
+        slope(1.0),
+        s.map_steering(1.0) as f64 * half_game,
+        half_game
+    ));
+    Plot::new("steering_curve")
+        .height(180.0)
+        .legend(Legend::default())
+        .allow_drag(false)
+        .allow_zoom(false)
+        .allow_scroll(false)
+        .x_axis_label(tr!("wheel (°)", "volant (°)"))
+        .y_axis_label(tr!("game (°)", "jeu (°)"))
+        .show(ui, |p| {
+            p.line(Line::new(tr!("response", "réponse"), PlotPoints::new(curve)).color(BLUE).width(2.0));
+            p.line(Line::new("1:1", PlotPoints::new(one_to_one)).color(Color32::GRAY));
+            if let Some(x) = wheel_x {
+                let pt = [x.abs() as f64 * half_wheel, s.map_steering(x.abs()) as f64 * half_game];
+                p.points(egui_plot::Points::new(tr!("wheel now", "volant maintenant"), vec![pt]).radius(5.0).color(ORANGE));
+            }
+        });
 }
 
 /// Barre horizontale centrée sur zéro, valeur -1 à 1.
