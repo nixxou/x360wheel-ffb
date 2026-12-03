@@ -1,0 +1,490 @@
+//! Le pont : lit les volants, les recopie sur vJoy et rend au volant les effets du jeu.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::config::{ButtonLayout, PedalMode, Settings};
+use crate::ffb::{GameEffect, GameFfb, Targets, WheelDriver};
+use crate::journal;
+use crate::protocol::{self, button, Incoming, Packet, WheelState, SLOTS};
+use crate::receiver::{self, Receiver};
+use crate::vjoy::{self, Ffb};
+
+const TICK: Duration = Duration::from_millis(10);
+const HISTORY: Duration = Duration::from_secs(10);
+/// Index vJoy réservés aux effets lancés depuis l'onglet Tests.
+const TEST_INDEX: u8 = 250;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Sample {
+    pub t: f64,
+    /// Force envoyée, -1 à 1 (fraction de 127).
+    pub force: f32,
+    /// Angle du volant, -1 à 1.
+    pub steering: f32,
+}
+
+#[derive(Default)]
+struct SlotRt {
+    connected: bool,
+    state: WheelState,
+    reports: u64,
+    packets: u64,
+    last_packet: Option<Instant>,
+    last_led: Option<Instant>,
+    game: GameFfb,
+    driver: WheelDriver,
+    vjoy: Option<vjoy::Device>,
+    vjoy_status: String,
+    history: VecDeque<Sample>,
+    rumble_override: Option<((f32, f32), Instant)>,
+    last_buttons: u16,
+}
+
+/// Ce que l'interface affiche pour un volant.
+#[derive(Debug, Clone, Default)]
+pub struct SlotView {
+    pub connected: bool,
+    pub state: WheelState,
+    pub reports: u64,
+    pub packets: u64,
+    pub since_last_packet: Option<Duration>,
+    pub output: i8,
+    pub rumble: (u8, u8),
+    pub autocenter_off: bool,
+    pub rejects: u32,
+    pub created: u32,
+    pub effects: Vec<(u8, GameEffect)>,
+    pub counts: Vec<(&'static str, u64)>,
+    pub device_gain: f32,
+    pub conditions_playing: Vec<&'static str>,
+    pub vjoy_status: String,
+    pub history: Vec<Sample>,
+}
+
+pub struct Engine {
+    settings: Mutex<Settings>,
+    slots: [Mutex<SlotRt>; SLOTS],
+    receiver: Mutex<Option<Arc<Receiver>>>,
+    running: AtomicBool,
+    stop: Arc<AtomicBool>,
+    tick_thread: Mutex<Option<JoinHandle<()>>>,
+    t0: Instant,
+    pub last_error: Mutex<Option<String>>,
+}
+
+static FFB_ROUTE: OnceLock<Mutex<Weak<Engine>>> = OnceLock::new();
+
+impl Engine {
+    pub fn new(settings: Settings) -> Arc<Engine> {
+        Arc::new(Engine {
+            settings: Mutex::new(settings),
+            slots: Default::default(),
+            receiver: Mutex::new(None),
+            running: AtomicBool::new(false),
+            stop: Arc::new(AtomicBool::new(false)),
+            tick_thread: Mutex::new(None),
+            t0: Instant::now(),
+            last_error: Mutex::new(None),
+        })
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    /// Les réglages s'appliquent immédiatement, même pendant un jeu.
+    pub fn set_settings(&self, s: Settings) {
+        *self.settings.lock().unwrap() = s;
+    }
+
+    pub fn start(self: &Arc<Self>) -> Result<(), String> {
+        if self.is_running() {
+            return Ok(());
+        }
+        let result = self.start_inner();
+        *self.last_error.lock().unwrap() = result.as_ref().err().cloned();
+        if let Err(e) = &result {
+            journal::push(format!("Démarrage impossible : {e}"));
+        }
+        result
+    }
+
+    fn start_inner(self: &Arc<Self>) -> Result<(), String> {
+        let vj = vjoy::get().map_err(|e| format!("vJoy indisponible : {e}"))?;
+        if !vj.enabled() {
+            return Err("vJoy est désactivé".into());
+        }
+        // vJoy ne permet qu'une fonction de rappel : elle passe par une route vers le moteur actif.
+        let route = FFB_ROUTE.get_or_init(|| {
+            let route = Mutex::new(Weak::new());
+            vj.register_ffb(Arc::new(|rid, p| {
+                if let Some(engine) = FFB_ROUTE.get().and_then(|r| r.lock().unwrap().upgrade()) {
+                    engine.on_ffb(rid, p);
+                }
+            }));
+            route
+        });
+        *route.lock().unwrap() = Arc::downgrade(self);
+
+        let weak = Arc::downgrade(self);
+        let handler: receiver::Handler = Arc::new(move |slot, data| {
+            if let Some(engine) = weak.upgrade() {
+                engine.on_packet(slot, data);
+            }
+        });
+        let rx = Arc::new(Receiver::open(handler)?);
+        for (slot, err) in &rx.unavailable {
+            journal::push(format!("Emplacement {slot} indisponible : {err}"));
+        }
+        journal::push(format!(
+            "Pont démarré : récepteur {:04x}:{:04x} ({})",
+            rx.info.vendor_id,
+            rx.info.product_id,
+            rx.info.driver.as_deref().unwrap_or("pilote ?")
+        ));
+        *self.receiver.lock().unwrap() = Some(rx);
+
+        self.stop.store(false, Ordering::SeqCst);
+        self.running.store(true, Ordering::SeqCst);
+        let me = self.clone();
+        *self.tick_thread.lock().unwrap() = Some(
+            std::thread::Builder::new()
+                .name("retour-de-force".into())
+                .spawn(move || me.tick_loop())
+                .map_err(|e| e.to_string())?,
+        );
+        Ok(())
+    }
+
+    /// Arrête le pont : force nulle, vibration coupée, autocentrage rétabli, vJoy et récepteur libérés.
+    pub fn stop(&self) {
+        if !self.is_running() {
+            return;
+        }
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.tick_thread.lock().unwrap().take() {
+            let _ = t.join();
+        }
+        let rx = self.receiver.lock().unwrap().take();
+        for (n, slot) in self.slots.iter().enumerate() {
+            let mut out = Vec::new();
+            let mut s = slot.lock().unwrap();
+            if s.connected {
+                s.driver.shutdown(&mut out);
+            }
+            *s = SlotRt::default();
+            drop(s);
+            if let Some(rx) = &rx {
+                for p in &out {
+                    let _ = rx.write(n, p);
+                }
+            }
+        }
+        drop(rx);
+        self.running.store(false, Ordering::SeqCst);
+        journal::push("Pont arrêté");
+    }
+
+    fn write(&self, slot: usize, packets: &[Packet]) {
+        let rx = self.receiver.lock().unwrap().clone();
+        if let Some(rx) = rx {
+            for p in packets {
+                if let Err(e) = rx.write(slot, p) {
+                    log::warn!("J{} : envoi impossible ({e})", slot + 1);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn send_led(&self, slot: usize, s: &mut SlotRt, now: Instant) -> Option<Packet> {
+        if s.last_led.is_some_and(|l| now - l < Duration::from_secs(1)) {
+            return None;
+        }
+        s.last_led = Some(now);
+        Some(protocol::led(slot))
+    }
+
+    fn on_packet(&self, slot: usize, data: &[u8]) {
+        let now = Instant::now();
+        let incoming = protocol::parse(data);
+        let mut to_send = Vec::new();
+        {
+            let mut s = self.slots[slot].lock().unwrap();
+            s.packets += 1;
+            s.last_packet = Some(now);
+            if incoming.shows_presence() && !s.connected {
+                s.connected = true;
+                s.driver.reset_link();
+                journal::push(format!("J{} : volant connecté", slot + 1));
+                to_send.extend(self.send_led(slot, &mut s, now));
+            }
+            match incoming {
+                Incoming::Presence(false) => {
+                    if s.connected {
+                        journal::push(format!("J{} : volant déconnecté", slot + 1));
+                    }
+                    s.connected = false;
+                    s.driver.reset_link();
+                    if let Some(d) = &s.vjoy {
+                        d.reset();
+                    }
+                }
+                Incoming::State(state) => {
+                    s.state = state;
+                    s.reports += 1;
+                    if state.buttons != s.last_buttons {
+                        s.last_buttons = state.buttons;
+                    }
+                    let settings = self.settings.lock().unwrap().clone();
+                    self.feed_vjoy(slot, &mut s, &settings);
+                }
+                Incoming::Ack(status) => {
+                    if protocol::ack_rejected(status) {
+                        journal::push(format!("J{} : commande refusée par le volant (statut {status:x})", slot + 1));
+                    }
+                    s.driver.on_ack(status);
+                }
+                Incoming::Link => {
+                    // Le volant a refait sa liaison : mémoire d'effets vide, plus de numéro de joueur.
+                    s.driver.reset_link();
+                    s.last_led = None;
+                    to_send.extend(self.send_led(slot, &mut s, now));
+                }
+                Incoming::Unreported => to_send.extend(self.send_led(slot, &mut s, now)),
+                _ => {}
+            }
+        }
+        if !to_send.is_empty() {
+            self.write(slot, &to_send);
+        }
+    }
+
+    fn feed_vjoy(&self, slot: usize, s: &mut SlotRt, cfg: &Settings) {
+        if s.vjoy.is_none() {
+            if !s.vjoy_status.is_empty() {
+                return; // déjà essayé
+            }
+            let rid = slot as u32 + 1;
+            match vjoy::get().and_then(|vj| vjoy::Device::acquire(vj, rid)) {
+                Ok(d) => {
+                    s.vjoy_status = format!("recopié sur vJoy {rid}");
+                    journal::push(format!("J{} : recopié sur vJoy {rid}", slot + 1));
+                    s.vjoy = Some(d);
+                }
+                Err(e) => {
+                    journal::push(format!("J{} : pas de recopie ({e})", slot + 1));
+                    s.vjoy_status = e;
+                    return;
+                }
+            }
+        }
+        let Some(dev) = &s.vjoy else { return };
+        let st = s.state;
+
+        // Direction : zone morte, courbe, rotation supposée par le jeu.
+        let mut x = st.steering as f32 / 32768.0;
+        let dz = cfg.steering_deadzone;
+        x = if x.abs() < dz { 0.0 } else { x.signum() * (x.abs() - dz) / (1.0 - dz) };
+        x = x.signum() * x.abs().powf(cfg.steering_gamma);
+        x *= (cfg.rotation / cfg.game_rotation).min(1.0);
+        dev.axis(vjoy::HID_X, vjoy::scale(x, -1.0, 1.0));
+
+        let pedal = |v: u8| {
+            let p = v as f32 / 255.0;
+            let p = ((p - cfg.pedal_deadzone) / (1.0 - cfg.pedal_deadzone)).clamp(0.0, 1.0);
+            if cfg.pedal_invert { 1.0 - p } else { p }
+        };
+        match cfg.pedal_mode {
+            PedalMode::Separate => {
+                dev.axis(vjoy::HID_Y, vjoy::scale(pedal(st.throttle), 0.0, 1.0));
+                dev.axis(vjoy::HID_Z, vjoy::scale(pedal(st.brake), 0.0, 1.0));
+            }
+            PedalMode::Combined => {
+                let thr = (st.throttle as f32 / 255.0 - cfg.pedal_deadzone).max(0.0) / (1.0 - cfg.pedal_deadzone);
+                let brk = (st.brake as f32 / 255.0 - cfg.pedal_deadzone).max(0.0) / (1.0 - cfg.pedal_deadzone);
+                let mut y = 0.5 - thr / 2.0 + brk / 2.0;
+                if cfg.pedal_invert {
+                    y = 1.0 - y;
+                }
+                dev.axis(vjoy::HID_Y, vjoy::scale(y, 0.0, 1.0));
+                dev.axis(vjoy::HID_Z, vjoy::AXIS_MIN);
+            }
+        }
+
+        let order: [u16; 11] = match cfg.button_layout {
+            ButtonLayout::G920 => [
+                button::A, button::B, button::X, button::Y, button::RB, button::LB,
+                button::START, button::BACK, button::RS, button::LS, button::GUIDE,
+            ],
+            ButtonLayout::Gamepad => [
+                button::A, button::B, button::X, button::Y, button::LB, button::RB,
+                button::BACK, button::START, button::LS, button::RS, button::GUIDE,
+            ],
+        };
+        for (i, bit) in order.iter().enumerate() {
+            dev.button(i as u8 + 1, st.buttons & bit != 0);
+        }
+        let pov = if st.buttons & button::UP != 0 {
+            0
+        } else if st.buttons & button::RIGHT != 0 {
+            1
+        } else if st.buttons & button::DOWN != 0 {
+            2
+        } else if st.buttons & button::LEFT != 0 {
+            3
+        } else {
+            -1
+        };
+        dev.pov(pov);
+    }
+
+    fn on_ffb(&self, rid: u32, p: Ffb) {
+        if (1..=SLOTS as u32).contains(&rid) {
+            self.slots[rid as usize - 1].lock().unwrap().game.handle(p, Instant::now());
+        }
+    }
+
+    fn tick_loop(self: Arc<Self>) {
+        let mut next = Instant::now();
+        while !self.stop.load(Ordering::SeqCst) {
+            let now = Instant::now();
+            let settings = self.settings.lock().unwrap().clone();
+            for slot in 0..SLOTS {
+                let mut out = Vec::new();
+                {
+                    let mut s = self.slots[slot].lock().unwrap();
+                    if !s.connected {
+                        continue;
+                    }
+                    let mut targets: Targets = s.game.targets(now, &settings);
+                    if let Some((r, until)) = s.rumble_override {
+                        if now < until {
+                            // Essai de vibration : envoyé tel quel, indépendamment des options.
+                            targets.periodic = vec![(1000.0, r.0), (0.0, r.1)];
+                        } else {
+                            s.rumble_override = None;
+                        }
+                    }
+                    let mut tick_settings = settings.clone();
+                    if s.rumble_override.is_some() {
+                        tick_settings.periodic_rumble = true;
+                        tick_settings.rumble_split_hz = 500.0;
+                    }
+                    let has_effects = s.game.has_effects();
+                    s.driver.tick(now, &targets, has_effects, &tick_settings, &mut out);
+                    let t = (now - self.t0).as_secs_f64();
+                    let sample = Sample {
+                        t,
+                        force: s.driver.output as f32 / 127.0,
+                        steering: s.state.steering as f32 / 32768.0,
+                    };
+                    s.history.push_back(sample);
+                    while s.history.front().is_some_and(|f| t - f.t > HISTORY.as_secs_f64()) {
+                        s.history.pop_front();
+                    }
+                }
+                if !out.is_empty() {
+                    self.write(slot, &out);
+                }
+            }
+            next += TICK;
+            let now = Instant::now();
+            if next > now {
+                std::thread::sleep(next - now);
+            } else {
+                next = now;
+            }
+        }
+    }
+
+    pub fn view(&self, slot: usize) -> SlotView {
+        let s = self.slots[slot].lock().unwrap();
+        SlotView {
+            connected: s.connected,
+            state: s.state,
+            reports: s.reports,
+            packets: s.packets,
+            since_last_packet: s.last_packet.map(|l| l.elapsed()),
+            output: s.driver.output,
+            rumble: s.driver.rumble,
+            autocenter_off: s.driver.autocenter_off(),
+            rejects: s.driver.rejects,
+            created: s.driver.created_count,
+            effects: s.game.effects.iter().map(|(k, v)| (*k, v.clone())).collect(),
+            counts: s.game.counts.iter().map(|(k, v)| (*k, *v)).collect(),
+            device_gain: s.game.device_gain,
+            conditions_playing: s.driver.conditions_playing(),
+            vjoy_status: s.vjoy_status.clone(),
+            history: s.history.iter().copied().collect(),
+        }
+    }
+
+    pub fn receiver_open(&self) -> bool {
+        self.receiver.lock().unwrap().is_some()
+    }
+
+    // --- Essais lancés depuis l'interface ---
+
+    fn inject(&self, slot: usize, packets: &[Ffb]) {
+        let mut s = self.slots[slot].lock().unwrap();
+        let now = Instant::now();
+        for p in packets {
+            s.game.handle(*p, now);
+        }
+    }
+
+    /// Force constante vers la droite (`right`) ou la gauche, `percent` de la force maximale.
+    pub fn test_constant(&self, slot: usize, right: bool, percent: f32, secs: f32) {
+        // Convention DirectInput : négatif = droite.
+        let m = (percent.clamp(0.0, 100.0) * 100.0) as i32 * if right { -1 } else { 1 };
+        self.inject(
+            slot,
+            &[
+                Ffb::Effect { index: TEST_INDEX, kind: vjoy::ET_CONST, gain: 255, duration_ms: Some((secs * 1000.0) as u16), direction_x: 1.0 },
+                Ffb::Constant { index: TEST_INDEX, magnitude: m },
+                Ffb::Op { index: TEST_INDEX, op: vjoy::EFF_START },
+            ],
+        );
+        journal::push(format!("Essai J{} : force {} {percent:.0} % pendant {secs:.1} s", slot + 1, if right { "droite" } else { "gauche" }));
+    }
+
+    /// Effet de condition (ressort, amortisseur, friction, inertie) d'intensité `percent`.
+    pub fn test_condition(&self, slot: usize, kind: u32, percent: f32, secs: f32) {
+        let c = (percent.clamp(0.0, 100.0) * 100.0) as i32;
+        let index = TEST_INDEX + 1;
+        self.inject(
+            slot,
+            &[
+                Ffb::Effect { index, kind, gain: 255, duration_ms: Some((secs * 1000.0) as u16), direction_x: 1.0 },
+                Ffb::Condition { index, is_y: false, center: 0, pos_coeff: c, neg_coeff: c, pos_sat: 10000, neg_sat: 10000, deadband: 0 },
+                Ffb::Op { index, op: vjoy::EFF_START },
+            ],
+        );
+        let name = vjoy::EFFECT_NAMES.get(kind as usize).copied().unwrap_or("?");
+        journal::push(format!("Essai J{} : {name} {percent:.0} % pendant {secs:.1} s", slot + 1));
+    }
+
+    /// Vibration directe des moteurs aigu et grave (0 à 1).
+    pub fn test_rumble(&self, slot: usize, high: f32, low: f32, secs: f32) {
+        let mut s = self.slots[slot].lock().unwrap();
+        s.rumble_override = Some(((high, low), Instant::now() + Duration::from_secs_f32(secs)));
+        journal::push(format!("Essai J{} : vibration aigu {:.0} %, grave {:.0} %", slot + 1, high * 100.0, low * 100.0));
+    }
+
+    /// Choc : saut de force bref, avec impulsion de vibration si l'option est active.
+    pub fn test_shock(&self, slot: usize, percent: f32) {
+        self.test_constant(slot, true, percent, 0.3);
+    }
+
+    pub fn stop_tests(&self, slot: usize) {
+        let mut s = self.slots[slot].lock().unwrap();
+        s.game.effects.retain(|&k, _| k < TEST_INDEX);
+        s.rumble_override = None;
+        journal::push(format!("Essais J{} arrêtés", slot + 1));
+    }
+}

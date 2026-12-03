@@ -1,6 +1,9 @@
 # Journaux produits par le pont et les essais
 *.log
 
+# Rust
+/target/
+
 # Python
 __pycache__/
 *.pyc

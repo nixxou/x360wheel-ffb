@@ -1,0 +1,216 @@
+//! Réglages, profils et enregistrement (%APPDATA%\x360wheel-ffb\config.toml).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PedalMode {
+    /// Y accélérateur, Z frein (au minimum au repos).
+    Separate,
+    /// Y = accélérateur moins frein, centré au repos (comme le pilote Xbox) ; Z inutilisé.
+    Combined,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ButtonLayout {
+    /// Ordre d'un Logitech G920 : A, B, X, Y, RB, LB, Start, Back, RS, LS, Guide.
+    G920,
+    /// Ordre d'une manette : A, B, X, Y, LB, RB, Back, Start, LS, RS, Guide.
+    Gamepad,
+}
+
+/// Tous les réglages d'un profil. Valeurs par défaut : celles validées en conduite
+/// le 3 décembre 2026 dans LibreCorsa.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    // --- Retour de force ---
+    /// Force du volant pour 100 % demandés par le jeu (1 à 127).
+    pub max_force: u8,
+    /// Force minimale appliquée dès qu'une force est demandée (compense les frottements), 0 à 40.
+    pub min_force: u8,
+    /// Variation maximale de la force, en unités par seconde (0 = sans lissage).
+    pub slew: f32,
+    /// Inverser le sens des forces.
+    pub invert: bool,
+    /// Garder l'autocentrage du volant même quand un jeu a des effets.
+    pub keep_autocenter: bool,
+    /// Transmettre la force constante et la rampe.
+    pub constant_enabled: bool,
+    /// Transmettre les effets de condition (ressort, amortisseur, friction, inertie).
+    pub conditions_enabled: bool,
+    /// Gains par effet de condition, 0 à 2.
+    pub spring_gain: f32,
+    pub damper_gain: f32,
+    pub friction_gain: f32,
+    pub inertia_gain: f32,
+
+    // --- Vibration ---
+    pub periodic_rumble: bool,
+    pub shock_rumble: bool,
+    /// Intensité de la vibration, 0 à 1.
+    pub rumble_gain: f32,
+    /// Fréquence séparant moteur grave (dessous) et aigu (dessus).
+    pub rumble_split_hz: f32,
+    /// Saut de force (fraction de la force maximale) qui déclenche une impulsion.
+    pub shock_threshold: f32,
+    pub shock_ms: u32,
+
+    // --- Direction ---
+    /// Rotation réelle du volant, en degrés.
+    pub rotation: f32,
+    /// Rotation que suppose le jeu (égale à `rotation` : pas de changement).
+    pub game_rotation: f32,
+    /// Courbe de sensibilité : 1 = linéaire, plus grand = plus doux au centre.
+    pub steering_gamma: f32,
+    /// Zone morte au centre, fraction de la course (0 à 0,2).
+    pub steering_deadzone: f32,
+
+    // --- Pédales ---
+    pub pedal_mode: PedalMode,
+    /// Pédales relâchées au maximum, comme sur la plupart des volants du commerce.
+    pub pedal_invert: bool,
+    /// Zone morte en début de course, fraction (0 à 0,3).
+    pub pedal_deadzone: f32,
+
+    // --- Boutons ---
+    pub button_layout: ButtonLayout,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            max_force: 80,
+            min_force: 0,
+            slew: 1000.0,
+            invert: false,
+            keep_autocenter: false,
+            constant_enabled: true,
+            conditions_enabled: true,
+            spring_gain: 1.0,
+            damper_gain: 1.0,
+            friction_gain: 1.0,
+            inertia_gain: 1.0,
+            periodic_rumble: false,
+            shock_rumble: false,
+            rumble_gain: 1.0,
+            rumble_split_hz: 25.0,
+            shock_threshold: 0.3,
+            shock_ms: 120,
+            rotation: 270.0,
+            game_rotation: 270.0,
+            steering_gamma: 1.0,
+            steering_deadzone: 0.0,
+            pedal_mode: PedalMode::Separate,
+            pedal_invert: false,
+            pedal_deadzone: 0.0,
+            button_layout: ButtonLayout::G920,
+        }
+    }
+}
+
+impl Settings {
+    /// Ramène chaque valeur dans sa plage (fichier modifié à la main, profil ancien).
+    pub fn sanitized(mut self) -> Self {
+        self.max_force = self.max_force.clamp(1, 127);
+        self.min_force = self.min_force.min(40);
+        self.slew = self.slew.clamp(0.0, 100_000.0);
+        for g in [&mut self.spring_gain, &mut self.damper_gain, &mut self.friction_gain, &mut self.inertia_gain] {
+            *g = g.clamp(0.0, 2.0);
+        }
+        self.rumble_gain = self.rumble_gain.clamp(0.0, 1.0);
+        self.rumble_split_hz = self.rumble_split_hz.clamp(1.0, 500.0);
+        self.shock_threshold = self.shock_threshold.clamp(0.05, 1.0);
+        self.shock_ms = self.shock_ms.clamp(20, 1000);
+        self.rotation = self.rotation.clamp(90.0, 1080.0);
+        self.game_rotation = self.game_rotation.clamp(90.0, 1080.0);
+        self.steering_gamma = self.steering_gamma.clamp(0.3, 4.0);
+        self.steering_deadzone = self.steering_deadzone.clamp(0.0, 0.2);
+        self.pedal_deadzone = self.pedal_deadzone.clamp(0.0, 0.3);
+        self
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub active_profile: String,
+    pub profiles: BTreeMap<String, Settings>,
+    /// Démarrer le pont dès l'ouverture de l'application.
+    pub autostart: bool,
+}
+
+pub const DEFAULT_PROFILE: &str = "Par défaut";
+
+impl Default for Config {
+    fn default() -> Self {
+        let mut profiles = BTreeMap::new();
+        profiles.insert(DEFAULT_PROFILE.to_string(), Settings::default());
+        Config { active_profile: DEFAULT_PROFILE.to_string(), profiles, autostart: true }
+    }
+}
+
+impl Config {
+    pub fn path() -> PathBuf {
+        dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("x360wheel-ffb")
+            .join("config.toml")
+    }
+
+    /// Charge la configuration ; en cas d'erreur, renvoie les valeurs par défaut et le message.
+    pub fn load() -> (Config, Option<String>) {
+        let path = Self::path();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Config::default(), None),
+            Err(e) => return (Config::default(), Some(format!("{} : {e}", path.display()))),
+        };
+        match toml::from_str::<Config>(&text) {
+            Ok(mut c) => {
+                c.profiles = c.profiles.into_iter().map(|(k, v)| (k, v.sanitized())).collect();
+                if c.profiles.is_empty() {
+                    c.profiles.insert(DEFAULT_PROFILE.to_string(), Settings::default());
+                }
+                if !c.profiles.contains_key(&c.active_profile) {
+                    c.active_profile = c.profiles.keys().next().unwrap().clone();
+                }
+                (c, None)
+            }
+            Err(e) => (Config::default(), Some(format!("{} illisible : {e}", path.display()))),
+        }
+    }
+
+    pub fn save(&self) -> Result<PathBuf, String> {
+        let path = Self::path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| e.to_string())?;
+        Ok(path)
+    }
+
+    pub fn active(&self) -> Settings {
+        self.profiles.get(&self.active_profile).cloned().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_and_missing_fields() {
+        let c = Config::default();
+        let text = toml::to_string_pretty(&c).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.active(), Settings::default());
+        // Un profil ancien sans certains champs prend leurs valeurs par défaut.
+        let old: Config = toml::from_str("active_profile = \"a\"\n[profiles.a]\nmax_force = 200\n").unwrap();
+        assert_eq!(old.active().sanitized().max_force, 127);
+        assert!(old.active().constant_enabled);
+    }
+}

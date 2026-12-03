@@ -1,0 +1,15 @@
+[package]
+name = "x360wheel-ffb"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dirs = "7.0.0"
+eframe = "0.38.0"
+egui_plot = "0.39.0"
+libloading = "0.9.1"
+log = "0.4.35"
+nusb = "0.2.9"
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"
+winreg = "0.56.0"

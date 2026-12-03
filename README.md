@@ -20,7 +20,32 @@ fonctionnent, vérifiés dans LibreCorsa.
 3. **Python 3** et les paquets : `pip install -r requirements.txt`
 4. Le **bloc secteur** du volant : sans lui, pas de retour de force.
 
-## Utilisation
+## Application (Rust)
+
+L'application `x360wheel-ffb` remplace le pont Python : même protocole, avec une interface.
+
+```
+cargo build --release
+target\release\x360wheel-ffb.exe
+```
+
+Onglets :
+
+| Onglet | Contenu |
+|---|---|
+| Activité | par volant : angle, pédales, boutons, force envoyée, vibration, autocentrage, courbe force / angle sur 10 s, effets demandés par le jeu |
+| Réglages | force maximale et minimale, lissage, sens, autocentrage, effets transmis et leurs gains, vibration, rotation, courbe et zone morte de direction, mode et sens des pédales, ordre des boutons ; appliqués en direct |
+| Tests des effets | force à gauche / à droite, choc, ressort, amortisseur, friction, inertie, vibration aiguë / grave, avec intensité et durée |
+| Profils | un jeu de réglages par jeu : créer, renommer, supprimer, choisir ; démarrage automatique du pont |
+| Diagnostic | récepteur et pilote WinUSB, vJoy (installé, activé, versions, périphérique, axes, boutons, POV, effets, occupé par un autre programme), HidHide, ViGEmBus |
+| Journal | événements (connexions, commandes refusées, essais, erreurs) |
+
+Configuration : `%APPDATA%\x360wheel-ffb\config.toml`.
+
+Le pont Python et l'application ne peuvent pas tourner en même temps : un seul programme
+à la fois peut ouvrir le récepteur et alimenter vJoy.
+
+## Pont Python (prototype)
 
 ```
 python x360wheel_bridge.py --max-force 80
@@ -85,11 +110,11 @@ documenté a servi. Mesures faites ici, parfois différentes de ces notes :
 
 ## À faire
 
-- Effets ressort, amortisseur, friction (bloc `04`, format connu).
-- Pédales combinées centrées sur Y, pour les jeux qui lisent vJoy comme une manette.
-- Fichier de configuration et profils par jeu.
+- Vérifier sur le matériel le sens et l'intensité des effets de condition (ressort, amortisseur,
+  friction, inertie), transmis par l'application mais pas encore éprouvés en jeu.
 - Vibration XInput par une manette virtuelle (ViGEm).
-- Port en Rust, puis pilote HID dédié.
+- Choix automatique du profil selon le jeu lancé.
+- Pilote HID dédié, pour se passer de vJoy.
 
 ## Licence
 
