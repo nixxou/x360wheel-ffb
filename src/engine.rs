@@ -82,6 +82,7 @@ pub struct Engine {
     /// Pilote d'effets OEM du G920 virtuel : file lue, et inscription dans Windows.
     oem: Mutex<Option<crate::oem::Host>>,
     oem_registered: AtomicBool,
+    oem_last_pin: Mutex<Option<Instant>>,
     t0: Instant,
     pub last_error: Mutex<Option<String>>,
 }
@@ -100,6 +101,7 @@ impl Engine {
             tick_thread: Mutex::new(None),
             oem: Mutex::new(None),
             oem_registered: AtomicBool::new(false),
+            oem_last_pin: Mutex::new(None),
             t0: Instant::now(),
             last_error: Mutex::new(None),
         })
@@ -270,6 +272,16 @@ impl Engine {
 
     /// Effets envoyés par les jeux au pilote OEM depuis le dernier passage.
     fn poll_oem(&self, auto_start: bool, now: Instant) {
+        // Pilote remis en place s'il a été remplacé (G HUB, DirectInput) : vérifié toutes les 5 s.
+        if self.oem_registered.load(Ordering::SeqCst) {
+            let mut last = self.oem_last_pin.lock().unwrap();
+            if last.is_none_or(|l| now - l >= Duration::from_secs(5)) {
+                *last = Some(now);
+                if crate::oemreg::pin_clsid() {
+                    journal::push(crate::tr!("G920 force feedback driver put back in place", "Pilote de retour de force G920 remis en place"));
+                }
+            }
+        }
         let msgs = match self.oem.lock().unwrap().as_mut() {
             Some(h) => h.poll(auto_start, 0),
             None => return,

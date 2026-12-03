@@ -43,6 +43,7 @@ static void Status(IDirectInputEffect* e, const char* label)
 int wmain(int argc, wchar_t** argv)
 {
     const bool listOnly = argc > 1 && wcscmp(argv[1], L"--list") == 0;
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     HRESULT hr = DirectInput8Create(GetModuleHandleW(nullptr), DIRECTINPUT_VERSION, IID_IDirectInput8W, (void**)&g_di, nullptr);
     if (FAILED(hr)) { printf("DirectInput8Create: 0x%08lX\n", (unsigned long)hr); return 1; }
 
@@ -61,17 +62,23 @@ int wmain(int argc, wchar_t** argv)
     Check("CreateDevice", hr = g_di->CreateDevice(g_wheel, &dev, nullptr));
     if (FAILED(hr)) return 3;
     Check("SetDataFormat", dev->SetDataFormat(&c_dfDIJoystick2));
-    HWND hwnd = GetConsoleWindow();
-    if (!hwnd) hwnd = GetDesktopWindow();
+    // Le retour de force demande un accès exclusif, lié à une fenêtre de premier niveau du
+    // processus : une fenêtre invisible à nous (la console peut appartenir à un autre processus).
+    HWND hwnd = CreateWindowExW(0, L"STATIC", L"di_ffb_test", WS_OVERLAPPED, 0, 0, 10, 10, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     Check("SetCooperativeLevel (exclusif)", dev->SetCooperativeLevel(hwnd, DISCL_EXCLUSIVE | DISCL_BACKGROUND));
+    Check("Acquire", hr = dev->Acquire());
+    if (FAILED(hr)) return 4;
+    DIDEVCAPS caps = { sizeof(caps) };
+    dev->GetCapabilities(&caps);
+    printf("  capacites : flags 0x%08lX (retour de force %s), periode %lu, resolution %lu\n", (unsigned long)caps.dwFlags,
+        (caps.dwFlags & DIDC_FORCEFEEDBACK) ? "oui" : "non", (unsigned long)caps.dwFFSamplePeriod, (unsigned long)caps.dwFFMinTimeResolution);
+    printf("  pilote OEM charge dans ce processus : %s\n", GetModuleHandleW(L"x360wheel_ffb_oem.dll") ? "oui" : "non");
     DIPROPDWORD ac = {};
     ac.diph.dwSize = sizeof(ac);
     ac.diph.dwHeaderSize = sizeof(DIPROPHEADER);
     ac.diph.dwHow = DIPH_DEVICE;
     ac.dwData = DIPROPAUTOCENTER_OFF;
     Check("Autocentrage coupe", dev->SetProperty(DIPROP_AUTOCENTER, &ac.diph));
-    Check("Acquire", hr = dev->Acquire());
-    if (FAILED(hr)) return 4;
 
     DWORD axes[1] = { DIJOFS_X };
     LONG dir[1] = { 1 };

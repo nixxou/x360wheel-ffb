@@ -266,6 +266,28 @@ fn write_oem(hive: Hive, path: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Pilote d'effets du G920 : le nôtre, côté machine et côté utilisateur. Le côté utilisateur
+/// passe avant ; DirectInput, G HUB ou un ancien périphérique avec retour de force générique
+/// peuvent y avoir laissé un autre pilote (mesuré : `{EEC6993A-…}`, le pilote HID PID de
+/// Windows). Renvoie vrai si une valeur a dû être corrigée.
+pub fn pin_clsid() -> bool {
+    let mut fixed = false;
+    for (hive, path) in [(Hive::Cu, OEM_KEY_USER), (Hive::Lm, OEM_KEY)] {
+        let ours = x360wheel_ffb_oem::CLSID_STR;
+        let current = root(hive)
+            .open_subkey(format!(r"{path}\OEMForceFeedback"))
+            .and_then(|k| k.get_value::<String, _>("CLSID"))
+            .unwrap_or_default();
+        if !current.eq_ignore_ascii_case(ours) {
+            match root(hive).create_subkey(format!(r"{path}\OEMForceFeedback")).and_then(|(k, _)| k.set_value("CLSID", &ours)) {
+                Ok(()) => fixed = true,
+                Err(e) => journal::push(trf!("G920 driver not pinned ({hive:?}): {e}", "Pilote G920 non fixé ({hive:?}) : {e}")),
+            }
+        }
+    }
+    fixed
+}
+
 fn write_clsid(dll: &Path, wow32: bool) -> std::io::Result<()> {
     let (k, _) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey_with_flags(clsid_key(), KEY_ALL_ACCESS | view(wow32))?;
     k.set_value("", &"x360wheel-ffb G920 force feedback driver")?;
@@ -332,7 +354,9 @@ pub fn begin() -> Result<Session, String> {
 
     let res = (|| -> std::io::Result<()> {
         write_oem(Hive::Lm, OEM_KEY)?;
-        let _ = write_oem(Hive::Cu, OEM_KEY_USER);
+        if let Err(e) = write_oem(Hive::Cu, OEM_KEY_USER) {
+            journal::push(trf!("G920 user-side registration incomplete: {e}", "Inscription G920 côté utilisateur incomplète : {e}"));
+        }
         write_clsid(dll64.as_deref().unwrap_or(Path::new("")), false)?;
         if let Some(d) = &dll32 {
             write_clsid(d, true)?;
@@ -343,6 +367,7 @@ pub fn begin() -> Result<Session, String> {
         if let Some(d) = &sdk32 {
             write_sdk(d, true)?;
         }
+        pin_clsid();
         Ok(())
     })();
     if let Err(e) = res {
