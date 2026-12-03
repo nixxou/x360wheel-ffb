@@ -47,6 +47,22 @@ pub fn descriptor() -> Vec<u8> {
     d
 }
 
+/// Nom affiché par joy.cpl et lu par les jeux : clé OEM de DirectInput pour 046D:C262, comme
+/// l'installe le logiciel d'un vrai G920. Créée seulement si elle n'existe pas (droits
+/// administrateur, que le mode G920 a de toute façon).
+pub fn register_name() -> Result<bool, String> {
+    let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    let path = "SYSTEM\\CurrentControlSet\\Control\\MediaProperties\\PrivateProperties\\Joystick\\OEM\\VID_046D&PID_C262";
+    if let Ok(k) = hklm.open_subkey(path) {
+        if k.get_value::<String, _>("OEMName").is_ok() {
+            return Ok(false);
+        }
+    }
+    let (key, _) = hklm.create_subkey(path).map_err(|e| e.to_string())?;
+    key.set_value("OEMName", &"Logitech G920 Driving Force Racing Wheel").map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 /// Rapport d'entrée 1 d'un vrai G920 (10 octets, identifiant compris) : croix (4 bits) + 19
 /// boutons, X 16 bits (0-65535, centre 32768), pédales 8 bits inversées (0xFF relâchée).
 pub fn input_report(steering: f32, throttle: f32, brake: f32, clutch: f32, buttons: u32, hat: Option<u8>) -> [u8; 10] {

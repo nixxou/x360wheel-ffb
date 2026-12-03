@@ -115,6 +115,11 @@ impl G920Device {
             }
         });
         let instance = format!("x360wheel-ffb-P{}", slot + 1);
+        match crate::g920::register_name() {
+            Ok(true) => crate::journal::push(tr!("G920 name registered for DirectInput", "Nom du G920 enregistré pour DirectInput")),
+            Ok(false) => {}
+            Err(e) => crate::journal::push(trf!("G920 name not registered: {e}", "Nom du G920 non enregistré : {e}")),
+        }
         let descriptor = crate::g920::descriptor();
         let dev = crate::winuhid::Device::create(
             &crate::winuhid::Config {

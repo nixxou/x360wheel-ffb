@@ -245,6 +245,10 @@ impl Engine {
                 s.driver.reset_link();
                 journal::push(crate::trf!("P{}: wheel connected", "J{} : volant connecté", slot + 1));
                 to_send.extend(self.send_led(slot, &mut s, now));
+                // Le périphérique de jeu est créé tout de suite (au neutre), sans attendre que
+                // le volant bouge : un jeu déjà lancé le voit dès que le volant s'allume.
+                let settings = self.settings.lock().unwrap().clone();
+                self.feed_game_device(slot, &mut s, &settings);
             }
             match incoming {
                 Incoming::Presence(false) => {
