@@ -128,7 +128,7 @@ pub fn vjoy1_problems(caps: &DeviceCaps) -> Vec<String> {
 }
 
 /// Paquet de pilote vJoy présent dans le magasin de pilotes (DriverStore) ?
-fn vjoy_driver_in_store() -> bool {
+pub fn vjoy_driver_in_store() -> bool {
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     let store = std::path::Path::new(&windir).join("System32").join("DriverStore").join("FileRepository");
     std::fs::read_dir(store)

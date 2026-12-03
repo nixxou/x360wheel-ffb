@@ -279,6 +279,11 @@ pub fn get() -> Result<Arc<VJoy>, String> {
     if let Some(v) = guard.as_ref() {
         return Ok(v.clone());
     }
+    // Sans pilote, ne pas charger une DLL restée d'une ancienne installation : elle serait
+    // verrouillée et l'installateur de vJoy ne pourrait plus la remplacer.
+    if !crate::diagnostics::vjoy_driver_in_store() {
+        return Err(crate::tr!("vJoy driver not installed", "pilote vJoy non installé").to_string());
+    }
     let v = Arc::new(VJoy { api: Api::load()? });
     *guard = Some(v.clone());
     Ok(v)
