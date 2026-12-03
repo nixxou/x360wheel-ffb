@@ -57,8 +57,10 @@ struct Tree {
     path: String,
     wow32: bool,
     existed: bool,
+    #[serde(default)]
     values: Vec<Value>,
     /// Sous-clés vides (pour les recréer telles quelles).
+    #[serde(default)]
     keys: Vec<String>,
 }
 
