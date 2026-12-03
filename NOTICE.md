@@ -89,6 +89,14 @@ SOFTWARE.
 https://github.com/cgutman/WinUHid — sous-module `third_party/WinUHid`, compilé par
 `tools/build-winuhid.ps1` ; sa licence est dans `third_party/WinUHid/LICENSE`.
 
+## vJoy 2.2.2 — licence MIT
+
+https://github.com/BrunnerInnovation/vJoy — fichiers binaires non modifiés dans
+`third_party/vjoy` (pilote signé par Microsoft, outils de configuration), installés par
+l'application à la place de l'installateur officiel. Copyright (c) 2017 Shaul Eizikovich ;
+licence dans `third_party/vjoy/LICENSE.txt`. Les DLL d'exécution Visual C++ du même dossier
+sont les fichiers redistribuables de Microsoft.
+
 ## Protocole du volant
 
 Les commandes du volant Xbox 360 proviennent des notes de rétro-ingénierie publiées par le
