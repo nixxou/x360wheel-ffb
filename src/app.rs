@@ -272,8 +272,6 @@ impl App {
             ui.label(RichText::new(text).size(22.0).strong().color(color));
             ui.add_space(6.0);
 
-            self.task_and_confirmation(ui);
-
             // Étape 1 : récepteur.
             let (lvl, title) = match ov.receiver {
                 ReceiverState::Ready => (Level::Ok, tr!("Wireless receiver", "Récepteur sans fil")),
@@ -563,44 +561,72 @@ impl App {
         });
     }
 
-    fn task_and_confirmation(&mut self, ui: &mut egui::Ui) {
+    /// Confirmation, progression et résultat des actions d'installation, dans une fenêtre
+    /// centrée : les boutons sont souvent en bas de la page, hors de vue du haut de page.
+    fn action_dialogs(&mut self, ctx: &egui::Context) {
         if let Some(t) = &self.task {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            let label = t.action.label();
+            egui::Modal::new(egui::Id::unique("action_task")).show(ctx, |ui| {
+                ui.set_max_width(420.0);
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new(t.action.label()).strong());
-                    ui.label(tr!("in progress… (a Windows prompt may ask for administrator rights)", "en cours… (Windows peut demander les droits administrateur)"));
+                    ui.label(RichText::new(label).strong());
                 });
+                ui.label(tr!(
+                    "In progress… A Windows prompt may ask for administrator rights, or an installer window may open behind this one.",
+                    "En cours… Windows peut demander les droits administrateur, ou une fenêtre d'installation peut s'ouvrir derrière celle-ci."
+                ));
             });
-            ui.add_space(6.0);
-        }
-        if let Some((action, result)) = &self.last_result {
-            let (text, color) = match result {
-                Ok(m) => (format!("✔ {} — {m}", action.label()), GREEN),
-                Err(e) => (format!("✖ {} — {e}", action.label()), RED),
-            };
-            ui.colored_label(color, text);
-            ui.add_space(6.0);
+            return;
         }
         if let Some(action) = self.pending {
+            let mut go = false;
             let mut close = false;
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new(action.label()).strong());
+            let r = egui::Modal::new(egui::Id::unique("action_confirm")).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.heading(action.label());
+                ui.add_space(4.0);
                 ui.label(action.confirmation());
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button(RichText::new(tr!("Continue", "Continuer")).strong()).clicked() {
-                        self.launch(action);
-                        close = true;
+                        go = true;
                     }
                     if ui.button(tr!("Cancel", "Annuler")).clicked() {
                         close = true;
                     }
                 });
             });
-            if close {
+            if go {
+                self.pending = None;
+                self.launch(action);
+            } else if close || r.should_close() {
                 self.pending = None;
             }
-            ui.add_space(6.0);
+            return;
+        }
+        if let Some((action, result)) = &self.last_result {
+            let (text, color) = match result {
+                Ok(m) => (format!("✔ {m}"), GREEN),
+                Err(e) => (format!("✖ {e}"), RED),
+            };
+            let label = action.label();
+            let mut close = false;
+            let r = egui::Modal::new(egui::Id::unique("action_result")).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.heading(label);
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    ui.colored_label(color, text);
+                });
+                ui.add_space(8.0);
+                if ui.button(RichText::new("OK").strong()).clicked() {
+                    close = true;
+                }
+            });
+            if close || r.should_close() {
+                self.last_result = None;
+            }
         }
     }
 
@@ -1141,6 +1167,7 @@ impl eframe::App for App {
             Tab::Profiles => self.profiles(ui),
             Tab::Journal => self.journal(ui),
         });
+        self.action_dialogs(&ui.ctx().clone());
         ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
 }
