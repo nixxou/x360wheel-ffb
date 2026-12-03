@@ -42,6 +42,15 @@ pub fn set_enabled(enable: bool) -> crate::rootdrv::Toggle {
     DRIVER.set_enabled(enable)
 }
 
+/// Programmes qui ont vJoy ouvert (nom de l'exécutable), recherchés au plus 10 s.
+pub fn holders() -> Option<Vec<String>> {
+    let names = crate::rootdrv::pdo_names("VID_1234&PID_BEAD");
+    if names.is_empty() {
+        return Some(Vec::new());
+    }
+    crate::handles::holders(names, std::time::Duration::from_secs(10)).map(|v| v.into_iter().map(|(_, n)| n).collect())
+}
+
 /// Le périphérique vJoy est désactivé (None : absent).
 pub fn is_disabled() -> Option<bool> {
     DRIVER.is_disabled()

@@ -17,6 +17,7 @@ mod system;
 mod vjoy;
 mod winuhid;
 mod winusb;
+mod handles;
 mod oem;
 mod oemreg;
 mod xinput;

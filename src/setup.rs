@@ -464,9 +464,20 @@ pub fn hide_our_vjoy_now() {
         Toggle::Done(_) => {}
         Toggle::InUse => {
             if !VJOY_HIDE_REPORTED.swap(true, Ordering::Relaxed) {
+                // Qui l'a ouvert ? (parcours des poignées ouvertes, au plus 10 s)
+                let who = match crate::vjoypkg::holders() {
+                    Some(v) if !v.is_empty() => {
+                        let mut v = v;
+                        v.sort();
+                        v.dedup();
+                        v.join(", ")
+                    }
+                    Some(_) => tr!("no program found (Windows may need a restart)", "aucun programme trouvé (Windows doit peut-être être redémarré)").to_string(),
+                    None => tr!("search too long, abandoned", "recherche trop longue, abandonnée").to_string(),
+                };
                 crate::journal::push(trf!(
-                    "vJoy is open in a program (game, joy.cpl, Xbox service…): left as is, retried every 15 s",
-                    "vJoy est ouvert par un programme (jeu, joy.cpl, service Xbox…) : laissé tel quel, nouvel essai toutes les 15 s"
+                    "vJoy is open ({who}): left as is, retried every 15 s",
+                    "vJoy est ouvert ({who}) : laissé tel quel, nouvel essai toutes les 15 s"
                 ));
             }
         }
