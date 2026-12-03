@@ -438,7 +438,11 @@ impl App {
             });
             }
 
-            // Étape 4 : volant et pont.
+            // Étape facultative : manette XInput en plus.
+            let n = if ov.kind == crate::gamedev::Kind::G920 { 4 } else { 5 };
+            self.xinput_step(ui, n, busy);
+
+            // Dernière étape : volant et pont.
             let lvl = if self.engine.is_running() && !wheels.is_empty() { Level::Ok } else { Level::Warning };
             let text = if !self.engine.is_running() {
                 tr!("The bridge is stopped.", "Le pont est arrêté.").to_string()
@@ -447,8 +451,7 @@ impl App {
             } else {
                 trf!("Connected: {}", "Connecté(s) : {}", wheels.iter().map(|&n| player(n)).collect::<Vec<_>>().join(", "))
             };
-            let n = if ov.kind == crate::gamedev::Kind::G920 { 4 } else { 5 };
-            step_card(ui, n, lvl, tr!("Wheel", "Volant"), &text, |ui| {
+            step_card(ui, n + 1, lvl, tr!("Wheel", "Volant"), &text, |ui| {
                 // Un volant de plus allumé sans son périphérique vJoy : le proposer ici aussi.
                 if ov.kind == crate::gamedev::Kind::Vjoy {
                     self.add_vjoy_button(ui, busy);
@@ -510,6 +513,56 @@ impl App {
             "Adding a device restarts vJoy for a second: do it outside a game.",
             "Ajouter un périphérique redémarre vJoy une seconde : faites-le hors d'un jeu."
         )).weak());
+    }
+
+    /// Étape facultative : manette XInput en plus du périphérique de jeu, pilote ViGEmBus et options.
+    fn xinput_step(&mut self, ui: &mut egui::Ui, n: u32, busy: bool) {
+        let vigem = crate::xinput::available();
+        let on = self.edit.xinput_pad;
+        let (lvl, text) = match (on, vigem) {
+            (false, _) => (Level::Info, tr!("Off. Optional: for games that only take an Xbox controller.", "Désactivée. Facultatif : pour les jeux qui ne prennent qu'une manette Xbox.")),
+            (true, true) => (Level::Ok, tr!("On: each wheel also appears as an Xbox 360 controller.", "Activée : chaque volant apparaît aussi comme une manette Xbox 360.")),
+            (true, false) => (Level::Warning, tr!("On, but the ViGEmBus driver is not installed.", "Activée, mais le pilote ViGEmBus n'est pas installé.")),
+        };
+        let mut s = self.edit.clone();
+        let mut action = None;
+        step_card(ui, n, lvl, tr!("XInput controller (optional)", "Manette XInput (facultatif)"), text, |ui| {
+            ui.label(RichText::new(tr!(
+                "In addition to the device above, the wheel appears as an Xbox 360 controller with its original layout: steering on the left stick, throttle on the right trigger, brake on the left trigger. Bind the controls to it in the game, and the force feedback to the device above. Games see a gamepad, not a wheel.",
+                "En plus du périphérique ci-dessus, le volant apparaît comme une manette Xbox 360 avec sa disposition d'origine : direction sur le stick gauche, accélérateur sur la gâchette droite, frein sur la gâchette gauche. Dans le jeu, réglez les commandes sur elle et le retour de force sur le périphérique ci-dessus. Les jeux voient une manette, pas un volant."
+            )).weak());
+            ui.horizontal(|ui| {
+                if vigem {
+                    ui.label(RichText::new(tr!("✔ ViGEmBus driver installed", "✔ Pilote ViGEmBus installé")).color(GREEN));
+                    if ui.add_enabled(!busy, egui::Button::new(Action::UninstallVigem.label())).clicked() {
+                        action = Some(Action::UninstallVigem);
+                    }
+                } else {
+                    ui.label(RichText::new(tr!("○ ViGEmBus driver not installed", "○ Pilote ViGEmBus non installé")).color(if on { ORANGE } else { ui.visuals().weak_text_color() }));
+                    if ui.add_enabled(!busy && crate::vigempkg::bundled_inf().is_some(), egui::Button::new(RichText::new(Action::InstallVigem.label()).strong())).clicked() {
+                        action = Some(Action::InstallVigem);
+                    }
+                }
+            });
+            ui.checkbox(&mut s.xinput_pad, tr!("Also show the wheel as an XInput controller", "Présenter aussi le volant comme une manette XInput"));
+            ui.add_enabled_ui(s.xinput_pad, |ui| {
+                ui.checkbox(&mut s.xinput_rumble, tr!("Pass the controller's vibration to the wheel", "Transmettre la vibration de la manette au volant"))
+                    .on_hover_text(tr!(
+                        "Combined with the force feedback vibration: the stronger of the two, motor by motor. Turn off if you don't want both.",
+                        "Combinée avec la vibration du retour de force : la plus forte des deux, moteur par moteur. À couper si vous ne voulez pas les deux."
+                    ));
+            });
+        });
+        if action.is_some() {
+            self.pending = action;
+        }
+        if s != self.edit {
+            // Enregistré tout de suite dans le profil actif, comme le choix du périphérique.
+            self.edit = s;
+            self.engine.set_settings(self.edit.clone());
+            self.config.profiles.insert(self.config.active_profile.clone(), self.edit.clone());
+            self.save_config();
+        }
     }
 
     /// Étape 2 : choix du périphérique vu par les jeux, les deux options côte à côte.
