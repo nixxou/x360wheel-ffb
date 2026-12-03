@@ -73,6 +73,8 @@ pub struct Overview {
     pub admin: bool,
     pub test_signing: bool,
     pub secure_boot: bool,
+    /// Désinstalleur de vJoy trouvé (bouton « Désinstaller vJoy »).
+    pub vjoy_uninstaller: bool,
     pub receiver: ReceiverState,
     pub receiver_text: String,
     pub vjoy: VjoyState,
@@ -123,6 +125,15 @@ pub fn vjoy1_problems(caps: &DeviceCaps) -> Vec<String> {
         }
     }
     p
+}
+
+/// Paquet de pilote vJoy présent dans le magasin de pilotes (DriverStore) ?
+fn vjoy_driver_in_store() -> bool {
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let store = std::path::Path::new(&windir).join("System32").join("DriverStore").join("FileRepository");
+    std::fs::read_dir(store)
+        .map(|it| it.flatten().any(|e| e.file_name().to_string_lossy().to_ascii_lowercase().starts_with("vjoy.inf_")))
+        .unwrap_or(false)
 }
 
 fn winuhid_installed() -> bool {
@@ -215,7 +226,23 @@ pub fn run(receiver_in_use: bool, kind: crate::gamedev::Kind) -> Overview {
     // --- vJoy ---
     let mut vjoy1 = Vjoy1State::Unknown;
     let mut vjoy1_text = tr!("Install vJoy first.", "Installez d'abord vJoy.").to_string();
-    let (vjoy, vjoy_text) = match vjoy::get() {
+    // Le pilote doit être dans le magasin de pilotes de Windows : une DLL vJoyInterface.dll
+    // seule est un reste de désinstallation (fichier verrouillé à ce moment-là).
+    let driver_present = vjoy_driver_in_store();
+    let vjoy_dll = if driver_present {
+        vjoy::get()
+    } else {
+        Err(if vjoy::dll_path().exists() {
+            tr!(
+                "only leftovers of a previous vJoy installation remain (vJoyInterface.dll); install vJoy again",
+                "il ne reste que des restes d'une ancienne installation de vJoy (vJoyInterface.dll) ; réinstallez vJoy"
+            )
+            .to_string()
+        } else {
+            tr!("vJoy driver not installed", "pilote vJoy non installé").to_string()
+        })
+    };
+    let (vjoy, vjoy_text) = match vjoy_dll {
         Err(e) => {
             details.push(check(
                 Level::Error,
@@ -341,5 +368,6 @@ pub fn run(receiver_in_use: bool, kind: crate::gamedev::Kind) -> Overview {
         admin: crate::system::is_elevated(),
         test_signing: crate::system::test_signing_on(),
         secure_boot: crate::system::secure_boot_on(),
+        vjoy_uninstaller: crate::setup::vjoy_uninstaller().is_some(),
         receiver, receiver_text, vjoy, vjoy_text, vjoy1, vjoy1_text, details }
 }

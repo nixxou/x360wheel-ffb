@@ -364,7 +364,7 @@ impl App {
                     {
                         self.pending = Some(Action::InstallVjoy);
                     }
-                    if ov.vjoy != VjoyState::NotInstalled
+                    if ov.vjoy_uninstaller
                         && ui.add_enabled(!busy, egui::Button::new(Action::UninstallVjoy.label())).clicked()
                     {
                         self.pending = Some(Action::UninstallVjoy);

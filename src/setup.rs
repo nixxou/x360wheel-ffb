@@ -251,12 +251,40 @@ fn install_vjoy() -> Result<String, String> {
     }
 }
 
-fn uninstall_vjoy() -> Result<String, String> {
-    let base = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| "C:\\Program Files".into());
-    let uninstaller = base.join("vJoy").join("unins000.exe");
-    if !uninstaller.exists() {
-        return Err(trf!("uninstaller not found: {}", "désinstalleur introuvable : {}", uninstaller.display()));
+/// Désinstalleur de vJoy, d'après la liste « Programmes et fonctionnalités » de Windows.
+pub fn vjoy_uninstaller() -> Option<PathBuf> {
+    let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    for root in [
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+    ] {
+        let Ok(list) = hklm.open_subkey(root) else { continue };
+        for name in list.enum_keys().flatten() {
+            let Ok(k) = list.open_subkey(&name) else { continue };
+            let display: String = k.get_value("DisplayName").unwrap_or_default();
+            if !display.to_ascii_lowercase().contains("vjoy") {
+                continue;
+            }
+            let cmd: String = k.get_value("UninstallString").unwrap_or_default();
+            let exe = cmd.trim().trim_start_matches('"').split('"').next().unwrap_or("").trim().to_string();
+            let path = PathBuf::from(exe);
+            if path.exists() {
+                return Some(path);
+            }
+        }
     }
+    let base = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| r"C:\Program Files".into());
+    Some(base.join("vJoy").join("unins000.exe")).filter(|p| p.exists())
+}
+
+fn uninstall_vjoy() -> Result<String, String> {
+    let uninstaller = vjoy_uninstaller().ok_or_else(|| {
+        tr!(
+            "vJoy uninstaller not found (vJoy is probably already uninstalled)",
+            "désinstalleur de vJoy introuvable (vJoy est sans doute déjà désinstallé)"
+        )
+        .to_string()
+    })?;
     let code = system::run_elevated(&uninstaller, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART", false)?;
     if code != 0 {
         return Err(trf!("the uninstaller ended with code {code}", "le désinstalleur s'est terminé avec le code {code}"));
