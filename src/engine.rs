@@ -38,8 +38,12 @@ struct SlotRt {
     last_led: Option<Instant>,
     game: GameFfb,
     driver: WheelDriver,
-    device: Option<Box<dyn gamedev::GameDevice>>,
-    device_status: String,
+    /// Périphériques de jeu ouverts (vJoy, G920), par [`gamedev::Kind::index`], et leur état
+    /// ou l'erreur rencontrée.
+    devices: [Option<Box<dyn gamedev::GameDevice>>; 2],
+    device_status: [String; 2],
+    /// Source de retour de force qui a la main (voir [`Engine::accept_ffb`]), et son dernier paquet.
+    ffb_owner: Option<(FfbSource, Instant)>,
     /// Manette XInput en plus (option), et son état ou l'erreur rencontrée.
     xpad: Option<crate::xinput::Pad>,
     xpad_status: String,
@@ -51,13 +55,53 @@ struct SlotRt {
 }
 
 /// D'où viennent les effets d'un jeu.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum FfbSource {
     Vjoy = 0,
     /// Pilote d'effets OEM du G920 virtuel (DirectInput).
     Oem = 1,
     /// HID++ du G920 virtuel (applications qui pilotent le volant directement).
     Hidpp = 2,
+}
+
+/// Une source sans paquet depuis ce délai, et sans effet en cours, rend la main.
+const FFB_OWNER_IDLE: Duration = Duration::from_secs(2);
+
+impl FfbSource {
+    /// Index des effets de la source dans le volant (les essais sont à 250 et plus).
+    fn range(self) -> std::ops::RangeInclusive<u8> {
+        match self {
+            FfbSource::Oem => 1..=99,
+            FfbSource::Hidpp => 100..=139,
+            FfbSource::Vjoy => 140..=249,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            FfbSource::Vjoy => "vJoy",
+            FfbSource::Oem => crate::tr!("G920 (DirectInput)", "G920 (DirectInput)"),
+            FfbSource::Hidpp => "G920 (HID++)",
+        }
+    }
+}
+
+/// Paquet vJoy décalé dans la plage d'index de vJoy (ses index 1-110 deviennent 140-249).
+fn vjoy_index(p: Ffb) -> Option<Ffb> {
+    let off = |i: u8| (i as u16 + 139 <= 249).then_some(i + 139);
+    Some(match p {
+        Ffb::Effect { index, kind, gain, duration_ms, direction_x } => Ffb::Effect { index: off(index)?, kind, gain, duration_ms, direction_x },
+        Ffb::Constant { index, magnitude } => Ffb::Constant { index: off(index)?, magnitude },
+        Ffb::Ramp { index, start, end } => Ffb::Ramp { index: off(index)?, start, end },
+        Ffb::Condition { index, is_y, center, pos_coeff, neg_coeff, pos_sat, neg_sat, deadband } => {
+            Ffb::Condition { index: off(index)?, is_y, center, pos_coeff, neg_coeff, pos_sat, neg_sat, deadband }
+        }
+        Ffb::Period { index, magnitude, offset, period_ms, phase } => Ffb::Period { index: off(index)?, magnitude, offset, period_ms, phase },
+        Ffb::Envelope { index, attack_level, attack_ms, fade_level, fade_ms } => Ffb::Envelope { index: off(index)?, attack_level, attack_ms, fade_level, fade_ms },
+        Ffb::Op { index, op } => Ffb::Op { index: off(index)?, op },
+        Ffb::Free(index) => Ffb::Free(off(index)?),
+        other => other,
+    })
 }
 
 /// Ce que l'interface affiche pour un volant.
@@ -127,13 +171,13 @@ impl Engine {
 
     /// Les réglages s'appliquent immédiatement, même pendant un jeu.
     pub fn set_settings(&self, s: Settings) {
-        let (changed_device, changed_xpad) = {
+        let (old, new) = {
             let mut cur = self.settings.lock().unwrap();
-            let changed = (cur.virtual_device != s.virtual_device, cur.xinput_pad != s.xinput_pad);
+            let old = cur.outputs;
             *cur = s;
-            changed
+            (old, cur.outputs)
         };
-        if changed_xpad {
+        if old.xinput != new.xinput {
             // Manette XInput ajoutée au prochain rapport, ou retirée maintenant.
             for slot in &self.slots {
                 let old = {
@@ -144,11 +188,10 @@ impl Engine {
                 drop(old);
             }
         }
-        if changed_device {
-            // Changement de mode, dans l'ordre : arrêt du pont, vJoy retiré (G920) ou remis
-            // (vJoy), puis redémarrage du pont qui crée le nouveau périphérique et, en G920,
-            // inscrit le pilote d'effets. Dans un fil à part : l'interface ne se fige pas.
-            let kind = self.settings.lock().unwrap().virtual_device;
+        if old.vjoy != new.vjoy || old.g920 != new.g920 {
+            // Sorties vJoy ou G920 changées, dans l'ordre : arrêt du pont, vJoy retiré ou remis,
+            // puis redémarrage du pont qui ouvre les sorties actives et, pour le G920, inscrit le
+            // pilote d'effets. Dans un fil à part : l'interface ne se fige pas.
             let running = self.is_running();
             let me = self.me.upgrade();
             std::thread::spawn(move || {
@@ -158,14 +201,12 @@ impl Engine {
                     }
                 }
                 if crate::system::is_elevated() {
-                    match kind {
-                        gamedev::Kind::G920 => crate::setup::hide_our_vjoy_now(),
-                        gamedev::Kind::Vjoy if crate::setup::vjoy_hidden() => {
-                            if let Err(e) = crate::setup::restore_our_vjoy_now() {
-                                journal::push(e);
-                            }
+                    if !new.vjoy {
+                        crate::setup::hide_our_vjoy_now();
+                    } else if crate::setup::vjoy_hidden() {
+                        if let Err(e) = crate::setup::restore_our_vjoy_now() {
+                            journal::push(e);
                         }
-                        _ => {}
                     }
                 }
                 if running {
@@ -174,19 +215,6 @@ impl Engine {
                     }
                 }
             });
-        }
-        if changed_device {
-            // Autre périphérique de jeu : on ferme l'actuel, le nouveau s'ouvre au prochain rapport.
-            for slot in &self.slots {
-                // Fermé hors du verrou : la fermeture attend le fil de rappel du périphérique,
-                // qui peut lui-même attendre ce verrou.
-                let old = {
-                    let mut s = slot.lock().unwrap();
-                    s.device_status.clear();
-                    s.device.take()
-                };
-                drop(old);
-            }
         }
     }
 
@@ -203,7 +231,12 @@ impl Engine {
     }
 
     fn start_inner(self: &Arc<Self>) -> Result<(), String> {
-        let vjoy_mode = self.settings.lock().unwrap().virtual_device == gamedev::Kind::Vjoy;
+        let outputs = self.settings.lock().unwrap().outputs;
+        let vjoy_mode = outputs.vjoy;
+        if !vjoy_mode && crate::system::is_elevated() {
+            // vJoy désactivé : nos vJoy restent retirés (vérifié à chaque démarrage).
+            crate::setup::hide_our_vjoy();
+        }
         if vjoy_mode && crate::setup::vjoy_hidden() {
             // vJoy retiré par une session G920 : remis avant de s'en servir.
             let r = if crate::system::is_elevated() { crate::setup::restore_our_vjoy_now() } else { crate::setup::restore_our_vjoy_elevated() };
@@ -214,7 +247,7 @@ impl Engine {
             }
             std::thread::sleep(Duration::from_secs(1));
         }
-        // vJoy n'est exigé qu'en mode vJoy ; en mode G920, ses effets sont ignorés.
+        // vJoy n'est exigé que si sa sortie est active ; sinon, ses effets sont ignorés.
         match vjoy::get() {
             Ok(vj) if vj.enabled() => {
                 // vJoy ne permet qu'une fonction de rappel : elle passe par une route vers le moteur actif.
@@ -222,8 +255,10 @@ impl Engine {
                     let route = Mutex::new(Weak::new());
                     vj.register_ffb(Arc::new(|rid, p| {
                         if let (Some(engine), Some(slot)) = (FFB_ROUTE.get().and_then(|r| r.lock().unwrap().upgrade()), vjoy::slot_for_device(rid)) {
-                            if engine.settings.lock().unwrap().virtual_device == gamedev::Kind::Vjoy {
-                                engine.on_ffb(slot, p, FfbSource::Vjoy);
+                            if engine.settings.lock().unwrap().outputs.vjoy {
+                                if let Some(p) = vjoy_index(p) {
+                                    engine.on_ffb(slot, p, FfbSource::Vjoy);
+                                }
                             }
                         }
                     }));
@@ -306,16 +341,15 @@ impl Engine {
         journal::push(crate::tr!("Bridge stopped", "Pont arrêté"));
     }
 
-    /// Mode G920 : inscrit le pilote d'effets OEM et ouvre sa file.
+    /// Sortie G920 active : inscrit le pilote d'effets OEM et ouvre sa file.
     fn open_oem(&self) {
-        if self.settings.lock().unwrap().virtual_device != gamedev::Kind::G920 {
+        if !self.settings.lock().unwrap().outputs.g920 {
             return;
         }
         match crate::oemreg::begin() {
             Ok(_) => self.oem_registered.store(true, Ordering::SeqCst),
             Err(e) => journal::push(e),
         }
-        crate::setup::hide_our_vjoy();
         match crate::oem::Host::open() {
             Ok(h) => *self.oem.lock().unwrap() = Some(h),
             Err(e) => journal::push(crate::trf!("G920 force feedback queue unavailable: {e}", "File du retour de force G920 indisponible : {e}")),
@@ -349,7 +383,9 @@ impl Engine {
             if slot < SLOTS {
                 let mut s = self.slots[slot].lock().unwrap();
                 s.sources[FfbSource::Oem as usize] += 1;
-                s.game.handle(p, now);
+                if Self::accept_ffb(slot, &mut s, FfbSource::Oem, now) {
+                    s.game.handle(p, now);
+                }
             }
         }
     }
@@ -399,7 +435,7 @@ impl Engine {
                     }
                     s.connected = false;
                     s.driver.reset_link();
-                    if let Some(d) = &s.device {
+                    for d in s.devices.iter().flatten() {
                         d.reset();
                     }
                     if let Some(p) = &s.xpad {
@@ -438,26 +474,30 @@ impl Engine {
     }
 
     fn feed_game_device(&self, slot: usize, s: &mut SlotRt, cfg: &Settings) {
-        if s.device.is_none() && s.device_status.is_empty() {
+        for kind in gamedev::Kind::ALL {
+            let i = kind.index();
+            if !kind.enabled(&cfg.outputs) || s.devices[i].is_some() || !s.device_status[i].is_empty() {
+                continue;
+            }
             let me = self.me.clone();
             let sink: gamedev::FfbSink = Arc::new(move |p| {
                 if let Some(engine) = me.upgrade() {
                     engine.on_ffb(slot, p, FfbSource::Hidpp);
                 }
             });
-            match gamedev::open(cfg.virtual_device, slot, sink, cfg.rotation.round() as u16) {
+            match gamedev::open(kind, slot, sink, cfg.rotation.round() as u16) {
                 Ok(d) => {
-                    s.device_status = d.description();
-                    journal::push(crate::trf!("P{}: {}", "J{} : {}", slot + 1, s.device_status));
-                    s.device = Some(d);
+                    s.device_status[i] = d.description();
+                    journal::push(crate::trf!("P{}: {}", "J{} : {}", slot + 1, s.device_status[i]));
+                    s.devices[i] = Some(d);
                 }
                 Err(e) => {
-                    journal::push(crate::trf!("P{}: not mirrored ({e})", "J{} : pas de recopie ({e})", slot + 1));
-                    s.device_status = e;
+                    journal::push(crate::trf!("P{}: not mirrored to {} ({e})", "J{} : pas de recopie sur {} ({e})", slot + 1, kind.label()));
+                    s.device_status[i] = e;
                 }
             }
         }
-        if cfg.xinput_pad && s.xpad.is_none() && s.xpad_status.is_empty() {
+        if cfg.outputs.xinput && s.xpad.is_none() && s.xpad_status.is_empty() {
             match crate::xinput::Pad::open(slot) {
                 Ok(p) => {
                     s.xpad_status = p.description();
@@ -469,7 +509,7 @@ impl Engine {
                 }
             }
         }
-        if s.device.is_none() && s.xpad.is_none() {
+        if s.devices.iter().all(Option::is_none) && s.xpad.is_none() {
             return;
         }
         let st = s.state;
@@ -528,7 +568,7 @@ impl Engine {
         } else {
             -1
         };
-        if let Some(dev) = &s.device {
+        for dev in s.devices.iter().flatten() {
             dev.send(&out);
         }
         if let Some(p) = &s.xpad {
@@ -539,10 +579,42 @@ impl Engine {
     /// Effet envoyé par le jeu au périphérique du volant `slot`.
     fn on_ffb(&self, slot: usize, p: Ffb, source: FfbSource) {
         if slot < SLOTS {
+            let now = Instant::now();
             let mut s = self.slots[slot].lock().unwrap();
             s.sources[source as usize] += 1;
-            s.game.handle(p, Instant::now());
+            if Self::accept_ffb(slot, &mut s, source, now) {
+                s.game.handle(p, now);
+            }
         }
+    }
+
+    /// Plusieurs sorties actives : un jeu qui voit deux volants peut envoyer des effets aux deux,
+    /// et les forces s'additionneraient. La première source qui envoie des effets prend la main ;
+    /// les autres sont ignorées tant qu'elle reste active (un paquet il y a moins de 2 s, ou un
+    /// effet en cours). Une source qui reprend la main efface les effets de la précédente.
+    fn accept_ffb(slot: usize, s: &mut SlotRt, source: FfbSource, now: Instant) -> bool {
+        if let Some((owner, last)) = s.ffb_owner {
+            if owner == source {
+                s.ffb_owner = Some((source, now));
+                return true;
+            }
+            let range = owner.range();
+            let busy = now - last < FFB_OWNER_IDLE || s.game.effects.iter().any(|(k, e)| range.contains(k) && e.playing);
+            if busy {
+                return false;
+            }
+            s.game.effects.retain(|k, _| !range.contains(k));
+        }
+        if s.ffb_owner.map(|(o, _)| o) != Some(source) {
+            journal::push(crate::trf!(
+                "P{}: force feedback from {}",
+                "J{} : retour de force reçu de {}",
+                slot + 1,
+                source.label()
+            ));
+        }
+        s.ffb_owner = Some((source, now));
+        true
     }
 
     fn tick_loop(self: Arc<Self>) {
@@ -623,7 +695,7 @@ impl Engine {
             sources: s.sources,
             device_gain: s.game.device_gain,
             conditions_playing: s.driver.conditions_playing(),
-            device_status: s.device_status.clone(),
+            device_status: s.device_status.iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join(" ; "),
             xpad_status: s.xpad_status.clone(),
             history: s.history.iter().copied().collect(),
         }
@@ -723,3 +795,45 @@ impl Engine {
         journal::push(crate::trf!("Tests P{} stopped", "Essais J{} arrêtés", slot + 1));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn effect(index: u8) -> [Ffb; 3] {
+        [
+            Ffb::Effect { index, kind: vjoy::ET_CONST, gain: 255, duration_ms: None, direction_x: 1.0 },
+            Ffb::Constant { index, magnitude: 1000 },
+            Ffb::Op { index, op: vjoy::EFF_START },
+        ]
+    }
+
+    #[test]
+    fn first_force_feedback_source_keeps_the_wheel() {
+        let mut s = SlotRt::default();
+        let t = Instant::now();
+        assert!(Engine::accept_ffb(0, &mut s, FfbSource::Oem, t));
+        for p in effect(1) {
+            s.game.handle(p, t);
+        }
+        // Une autre source pendant que le G920 joue : ignorée.
+        assert!(!Engine::accept_ffb(0, &mut s, FfbSource::Vjoy, t + Duration::from_millis(100)));
+        // Effet toujours en cours, même 5 s plus tard : toujours ignorée.
+        assert!(!Engine::accept_ffb(0, &mut s, FfbSource::Vjoy, t + Duration::from_secs(5)));
+        // Effet arrêté et plus de paquet depuis 2 s : vJoy prend la main, les effets G920 partent.
+        s.game.handle(Ffb::Op { index: 1, op: 3 }, t);
+        assert!(Engine::accept_ffb(0, &mut s, FfbSource::Vjoy, t + Duration::from_secs(5)));
+        assert!(s.game.effects.is_empty());
+        assert_eq!(s.ffb_owner.map(|(o, _)| o), Some(FfbSource::Vjoy));
+    }
+
+    #[test]
+    fn vjoy_effects_get_their_own_index_range() {
+        assert_eq!(vjoy_index(Ffb::Constant { index: 1, magnitude: 5 }), Some(Ffb::Constant { index: 140, magnitude: 5 }));
+        assert_eq!(vjoy_index(Ffb::Free(110)), Some(Ffb::Free(249)));
+        assert_eq!(vjoy_index(Ffb::Free(111)), None);
+        assert_eq!(vjoy_index(Ffb::Gain(200)), Some(Ffb::Gain(200)));
+        assert!(FfbSource::Vjoy.range().contains(&140) && !FfbSource::Oem.range().contains(&140));
+    }
+}
+

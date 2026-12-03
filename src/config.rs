@@ -82,6 +82,30 @@ impl EffectSwitches {
     }
 }
 
+/// Sorties présentées aux jeux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Outputs {
+    /// Volant DirectInput générique (vJoy).
+    pub vjoy: bool,
+    /// Logitech G920 virtuel (WinUHid + pilote d'effets OEM).
+    pub g920: bool,
+    /// Manette Xbox 360 (ViGEmBus).
+    pub xinput: bool,
+}
+
+impl Default for Outputs {
+    fn default() -> Self {
+        Outputs { vjoy: true, g920: false, xinput: false }
+    }
+}
+
+impl Outputs {
+    pub fn any(&self) -> bool {
+        self.vjoy || self.g920 || self.xinput
+    }
+}
+
 /// Tous les réglages d'un profil. Valeurs par défaut : celles validées en conduite
 /// le 3 décembre 2026 dans LibreCorsa.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -162,10 +186,15 @@ pub struct Settings {
     // --- Boutons ---
     pub button_layout: ButtonLayout,
 
-    // --- Périphérique vu par les jeux ---
-    pub virtual_device: crate::gamedev::Kind,
-    /// Présenter aussi le volant comme une manette XInput (ViGEmBus), en plus du périphérique de jeu.
-    pub xinput_pad: bool,
+    // --- Sorties vues par les jeux ---
+    /// vJoy, G920 virtuel, manette XInput : chacune activée séparément, plusieurs à la fois.
+    pub outputs: Outputs,
+    /// Anciens réglages (un seul périphérique, manette XInput en plus) : repris dans `outputs`
+    /// au chargement, plus enregistrés.
+    #[serde(skip_serializing)]
+    pub virtual_device: Option<crate::gamedev::Kind>,
+    #[serde(skip_serializing)]
+    pub xinput_pad: Option<bool>,
     /// Vibration demandée par le jeu à la manette XInput rendue au volant.
     pub xinput_rumble: bool,
 }
@@ -208,8 +237,9 @@ impl Default for Settings {
             pedal_invert: false,
             pedal_deadzone: 0.0,
             button_layout: ButtonLayout::G920,
-            virtual_device: crate::gamedev::Kind::Vjoy,
-            xinput_pad: false,
+            outputs: Outputs::default(),
+            virtual_device: None,
+            xinput_pad: None,
             xinput_rumble: true,
         }
     }
@@ -256,6 +286,13 @@ impl Settings {
 
     /// Ramène chaque valeur dans sa plage (fichier modifié à la main, profil ancien).
     pub fn sanitized(mut self) -> Self {
+        if let Some(k) = self.virtual_device.take() {
+            self.outputs.vjoy = k == crate::gamedev::Kind::Vjoy;
+            self.outputs.g920 = k == crate::gamedev::Kind::G920;
+        }
+        if let Some(x) = self.xinput_pad.take() {
+            self.outputs.xinput = x;
+        }
         if !self.constant_enabled {
             self.effects.constant = false;
             self.effects.ramp = false;
@@ -421,6 +458,23 @@ mod tests {
         let old: Config = toml::from_str("active_profile = \"a\"\n[profiles.a]\nmax_force = 200\n").unwrap();
         assert_eq!(old.active().sanitized().max_force, 127);
         assert!(old.active().effects.constant);
+    }
+
+    #[test]
+    fn old_device_choice_becomes_outputs() {
+        let old: Config = toml::from_str("active_profile = \"a\"
+[profiles.a]
+virtual_device = \"G920\"
+xinput_pad = true
+").unwrap();
+        let s = old.active().sanitized();
+        assert_eq!(s.outputs, Outputs { vjoy: false, g920: true, xinput: true });
+        let text = toml::to_string(&s).unwrap();
+        assert!(!text.contains("virtual_device") && !text.contains("xinput_pad"));
+        // Nouveau format : gardé tel quel.
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.sanitized().outputs, s.outputs);
+        assert_eq!(Settings::default().outputs, Outputs { vjoy: true, g920: false, xinput: false });
     }
 
     #[test]

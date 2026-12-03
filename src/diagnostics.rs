@@ -64,7 +64,10 @@ pub enum G920State {
 /// Résumé de l'installation, pour la page d'accueil.
 #[derive(Debug, Clone)]
 pub struct Overview {
-    pub kind: crate::gamedev::Kind,
+    /// Sorties activées.
+    pub outputs: crate::config::Outputs,
+    /// Pilote ViGEmBus installé (manette XInput).
+    pub vigem: bool,
     pub g920: G920State,
     pub g920_text: String,
     /// Prérequis du G920 virtuel, vérifiés un par un pour l'affichage.
@@ -88,11 +91,23 @@ pub struct Overview {
 
 impl Overview {
     pub fn ready(&self) -> bool {
-        self.receiver == ReceiverState::Ready
-            && match self.kind {
-                crate::gamedev::Kind::Vjoy => self.vjoy == VjoyState::Ready && self.vjoy1 == Vjoy1State::Ready,
-                crate::gamedev::Kind::G920 => self.g920 == G920State::Ready,
-            }
+        self.receiver == ReceiverState::Ready && self.outputs.any() && self.vjoy_ready_if_on() && self.g920_ready_if_on() && self.xinput_ready_if_on()
+    }
+
+    pub fn vjoy_ready(&self) -> bool {
+        self.vjoy == VjoyState::Ready && self.vjoy1 == Vjoy1State::Ready
+    }
+
+    fn vjoy_ready_if_on(&self) -> bool {
+        !self.outputs.vjoy || self.vjoy_ready()
+    }
+
+    fn g920_ready_if_on(&self) -> bool {
+        !self.outputs.g920 || self.g920 == G920State::Ready
+    }
+
+    fn xinput_ready_if_on(&self) -> bool {
+        !self.outputs.xinput || self.vigem
     }
 }
 
@@ -180,8 +195,8 @@ fn g920_status() -> (G920State, String) {
     }
 }
 
-/// `receiver_in_use` : le pont tient déjà le récepteur. `kind` : périphérique choisi.
-pub fn run(receiver_in_use: bool, kind: crate::gamedev::Kind) -> Overview {
+/// `receiver_in_use` : le pont tient déjà le récepteur. `outputs` : sorties activées.
+pub fn run(receiver_in_use: bool, outputs: crate::config::Outputs) -> Overview {
     let mut details = Vec::new();
 
     // --- Récepteur ---
@@ -355,9 +370,9 @@ pub fn run(receiver_in_use: bool, kind: crate::gamedev::Kind) -> Overview {
 
     let (g920, g920_text) = g920_status();
     details.push(check(
-        match (kind, g920) {
+        match (outputs.g920, g920) {
             (_, G920State::Ready) => Level::Ok,
-            (crate::gamedev::Kind::G920, _) => Level::Error,
+            (true, _) => Level::Error,
             _ => Level::Info,
         },
         tr!("Virtual G920 (WinUHid)", "G920 virtuel (WinUHid)"),
@@ -365,8 +380,16 @@ pub fn run(receiver_in_use: bool, kind: crate::gamedev::Kind) -> Overview {
         "",
     ));
 
+    // vJoy désactivé : ses vérifications deviennent de simples informations.
+    if !outputs.vjoy {
+        for c in details.iter_mut().filter(|c| c.title.contains("vJoy") && c.level != Level::Ok) {
+            c.level = Level::Info;
+        }
+    }
+
     Overview {
-        kind,
+        outputs,
+        vigem,
         g920,
         g920_text,
         winuhid_built: crate::winuhid::dll_candidates().iter().any(|p| p.exists()),

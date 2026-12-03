@@ -17,6 +17,20 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub const ALL: [Kind; 2] = [Kind::Vjoy, Kind::G920];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Sortie activée dans les réglages.
+    pub fn enabled(self, o: &crate::config::Outputs) -> bool {
+        match self {
+            Kind::Vjoy => o.vjoy,
+            Kind::G920 => o.g920,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Kind::Vjoy => "vJoy",
@@ -24,9 +38,6 @@ impl Kind {
         }
     }
 
-    pub fn available(self) -> bool {
-        true
-    }
 }
 
 /// État des commandes à présenter au jeu, déjà transformé par les réglages.

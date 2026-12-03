@@ -76,11 +76,11 @@ fn main() -> eframe::Result<()> {
     let (config, load_error) = config::Config::load();
     i18n::set(config.language);
     if system::is_elevated() {
-        match config.active().virtual_device {
-            // Retour en mode vJoy après des sessions G920 : vJoy remis.
-            gamedev::Kind::Vjoy => setup::restore_our_vjoy(),
-            // Mode G920 : vJoy retiré dès le lancement, même sans démarrer le pont.
-            gamedev::Kind::G920 => setup::hide_our_vjoy(),
+        // vJoy suit sa sortie : remis si elle est active, retiré sinon (dès le lancement).
+        if config.active().outputs.vjoy {
+            setup::restore_our_vjoy();
+        } else {
+            setup::hide_our_vjoy();
         }
     }
     let engine = engine::Engine::new(config.active());

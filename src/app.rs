@@ -69,7 +69,7 @@ fn player(n: usize) -> String {
 impl App {
     pub fn new(engine: Arc<Engine>, config: Config, load_error: Option<String>) -> App {
         let edit = config.active();
-        let overview = diagnostics::run(engine.receiver_open(), config.active().virtual_device);
+        let overview = diagnostics::run(engine.receiver_open(), config.active().outputs);
         let mut app = App {
             engine,
             config,
@@ -104,7 +104,7 @@ impl App {
     }
 
     fn refresh(&mut self) {
-        self.overview = diagnostics::run(self.engine.receiver_open(), self.edit.virtual_device);
+        self.overview = diagnostics::run(self.engine.receiver_open(), self.edit.outputs);
         self.overview_at = Instant::now();
     }
 
@@ -243,10 +243,16 @@ impl App {
         let ov = &self.overview;
         let wheels = (0..SLOTS).any(|n| self.engine.view(n).connected);
         if !ov.ready() {
-            let steps = match ov.kind {
-                crate::gamedev::Kind::Vjoy => vec![ov.receiver == ReceiverState::Ready, ov.vjoy == VjoyState::Ready, ov.vjoy1 == Vjoy1State::Ready],
-                crate::gamedev::Kind::G920 => vec![ov.receiver == ReceiverState::Ready, ov.g920 == G920State::Ready],
-            };
+            let mut steps = vec![ov.receiver == ReceiverState::Ready, ov.outputs.any()];
+            if ov.outputs.vjoy {
+                steps.extend([ov.vjoy == VjoyState::Ready, ov.vjoy1 == Vjoy1State::Ready]);
+            }
+            if ov.outputs.g920 {
+                steps.push(ov.g920 == G920State::Ready);
+            }
+            if ov.outputs.xinput {
+                steps.push(ov.vigem);
+            }
             let left = steps
                 .iter()
                 .filter(|ok| !**ok)
@@ -360,20 +366,19 @@ impl App {
                 }
             });
 
-            // Étape 2 : comment les jeux voient le volant (vJoy ou G920 virtuel).
-            self.device_choice(ui, &ov, busy);
-
-            if ov.kind == crate::gamedev::Kind::G920 {
-                self.g920_step(ui, &ov, busy);
-            } else {
-            // Étape 2 : vJoy.
+            // Étape 2 : sorties vues par les jeux (vJoy, G920, manette XInput), chacune activée
+            // séparément ; puis l'installation de chaque sortie active.
+            self.outputs_step(ui, &ov, busy);
+            let mut n = 3;
+            if ov.outputs.vjoy {
+            // vJoy.
             let (lvl, title) = match ov.vjoy {
                 VjoyState::Ready => (Level::Ok, tr!("vJoy (virtual wheel for games)", "vJoy (volant virtuel pour les jeux)")),
                 VjoyState::WrongVersion => (Level::Warning, tr!("vJoy: other version", "vJoy : autre version")),
                 VjoyState::Disabled => (Level::Error, tr!("vJoy: disabled", "vJoy : désactivé")),
                 VjoyState::NotInstalled => (Level::Error, tr!("vJoy: not installed", "vJoy : non installé")),
             };
-            step_card(ui, 3, lvl, title, &ov.vjoy_text, |ui| {
+            step_card(ui, n, lvl, title, &ov.vjoy_text, |ui| {
                 ui.label(RichText::new(tr!(
                     "Games see the wheel through vJoy, a virtual DirectInput wheel with force feedback.",
                     "Les jeux voient le volant à travers vJoy, un volant DirectInput virtuel avec retour de force."
@@ -399,7 +404,7 @@ impl App {
                 Vjoy1State::Unknown => (Level::Info, tr!("vJoy device 11", "Périphérique vJoy 11")),
                 _ => (Level::Error, tr!("vJoy device 11: to configure", "Périphérique vJoy 11 : à configurer")),
             };
-            step_card(ui, 4, lvl, title, &ov.vjoy1_text, |ui| {
+            step_card(ui, n + 1, lvl, title, &ov.vjoy1_text, |ui| {
                 ui.label(RichText::new(tr!(
                     "Needs: steering axis X, pedal axes Y and Z, 16 buttons, a 4-direction D-pad, every effect.",
                     "Il faut : axe X pour la direction, axes Y et Z pour les pédales, 16 boutons, une croix 4 directions, tous les effets."
@@ -442,11 +447,17 @@ impl App {
                     }
                 }
             });
+            n += 2;
             }
-
-            // Étape facultative : manette XInput en plus.
-            let n = if ov.kind == crate::gamedev::Kind::G920 { 4 } else { 5 };
-            self.xinput_step(ui, n, busy);
+            if ov.outputs.g920 {
+                self.g920_step(ui, n, &ov, busy);
+                n += 1;
+            }
+            if ov.outputs.xinput {
+                self.xinput_step(ui, n, busy);
+                n += 1;
+            }
+            let n = n - 1;
 
             // Dernière étape : volant et pont.
             let lvl = if self.engine.is_running() && !wheels.is_empty() { Level::Ok } else { Level::Warning };
@@ -459,7 +470,7 @@ impl App {
             };
             step_card(ui, n + 1, lvl, tr!("Wheel", "Volant"), &text, |ui| {
                 // Un volant de plus allumé sans son périphérique vJoy : le proposer ici aussi.
-                if ov.kind == crate::gamedev::Kind::Vjoy {
+                if ov.outputs.vjoy {
                     self.add_vjoy_button(ui, busy);
                 }
                 if !self.engine.is_running() {
@@ -524,7 +535,7 @@ impl App {
     /// Étape facultative : manette XInput en plus du périphérique de jeu, pilote ViGEmBus et options.
     fn xinput_step(&mut self, ui: &mut egui::Ui, n: u32, busy: bool) {
         let vigem = crate::xinput::available();
-        let on = self.edit.xinput_pad;
+        let on = self.edit.outputs.xinput;
         let (lvl, text) = match (on, vigem) {
             (false, _) => (Level::Info, tr!("Off. Optional: for games that only take an Xbox controller.", "Désactivée. Facultatif : pour les jeux qui ne prennent qu'une manette Xbox.")),
             (true, true) => (Level::Ok, tr!("On: each wheel also appears as an Xbox 360 controller.", "Activée : chaque volant apparaît aussi comme une manette Xbox 360.")),
@@ -550,14 +561,11 @@ impl App {
                     }
                 }
             });
-            ui.checkbox(&mut s.xinput_pad, tr!("Also show the wheel as an XInput controller", "Présenter aussi le volant comme une manette XInput"));
-            ui.add_enabled_ui(s.xinput_pad, |ui| {
-                ui.checkbox(&mut s.xinput_rumble, tr!("Pass the controller's vibration to the wheel", "Transmettre la vibration de la manette au volant"))
-                    .on_hover_text(tr!(
-                        "Combined with the force feedback vibration: the stronger of the two, motor by motor. Turn off if you don't want both.",
-                        "Combinée avec la vibration du retour de force : la plus forte des deux, moteur par moteur. À couper si vous ne voulez pas les deux."
-                    ));
-            });
+            ui.checkbox(&mut s.xinput_rumble, tr!("Pass the controller's vibration to the wheel", "Transmettre la vibration de la manette au volant"))
+                .on_hover_text(tr!(
+                    "Combined with the force feedback vibration: the stronger of the two, motor by motor. Turn off if you don't want both.",
+                    "Combinée avec la vibration du retour de force : la plus forte des deux, moteur par moteur. À couper si vous ne voulez pas les deux."
+                ));
         });
         if action.is_some() {
             self.pending = action;
@@ -571,99 +579,143 @@ impl App {
         }
     }
 
-    /// Étape 2 : choix du périphérique vu par les jeux, les deux options côte à côte.
-    fn device_choice(&mut self, ui: &mut egui::Ui, ov: &Overview, busy: bool) {
-        use crate::gamedev::Kind;
-        let vjoy_ready = ov.vjoy == VjoyState::Ready && ov.vjoy1 == Vjoy1State::Ready;
+    /// Étape 2 : sorties vues par les jeux, chacune activée séparément (plusieurs à la fois
+    /// possible). Les trois interrupteurs restent visibles quand l'étape est repliée.
+    fn outputs_step(&mut self, ui: &mut egui::Ui, ov: &Overview, busy: bool) {
+        let o = std::cell::Cell::new(self.edit.outputs);
+        let vjoy_ready = ov.vjoy_ready();
         let g920_ready = ov.g920 == G920State::Ready;
-        let chosen_ready = match ov.kind {
-            Kind::Vjoy => vjoy_ready,
-            Kind::G920 => g920_ready,
+        let xinput_ready = ov.vigem;
+        let all_ready = (!ov.outputs.vjoy || vjoy_ready) && (!ov.outputs.g920 || g920_ready) && (!ov.outputs.xinput || xinput_ready);
+        let level = if !ov.outputs.any() {
+            Level::Error
+        } else if all_ready {
+            Level::Ok
+        } else {
+            Level::Warning
         };
-        let level = if chosen_ready { Level::Ok } else { Level::Info };
-        let summary = match ov.kind {
-            Kind::Vjoy => tr!("Chosen: vJoy (generic virtual wheel).", "Choisi : vJoy (volant virtuel générique)."),
-            Kind::G920 => tr!("Chosen: virtual Logitech G920.", "Choisi : Logitech G920 virtuel."),
+        let summary = if !ov.outputs.any() {
+            tr!("No output: turn on at least one.", "Aucune sortie : activez-en au moins une.").to_string()
+        } else if ov.outputs.vjoy && ov.outputs.g920 {
+            tr!("vJoy and G920 together: games see two wheels.", "vJoy et G920 ensemble : les jeux voient deux volants.").to_string()
+        } else if all_ready {
+            tr!("Ready.", "Prêt.").to_string()
+        } else {
+            tr!("To install: see the steps below.", "À installer : voir les étapes ci-dessous.").to_string()
         };
-        let mut pick = None;
-        step_card(ui, 2, level, tr!("How games see your wheel", "Comment les jeux voient votre volant"), summary, |ui| {
-            ui.label(RichText::new(tr!(
-                "Games cannot use the Xbox 360 wheel directly: the application shows them a virtual wheel instead. Choose which one. You can change at any time, and per profile (one per game).",
-                "Les jeux ne savent pas utiliser le volant Xbox 360 directement : l'application leur présente un volant virtuel à la place. Choisissez lequel. Vous pouvez changer à tout moment, et par profil (un par jeu)."
-            )).weak());
-            ui.add_space(4.0);
-            ui.columns(2, |cols| {
-                // « En jeu » : ce que l'option change pendant qu'on joue.
-                // « À avoir sur ce PC » : prérequis, vérifiés en direct.
-                let options = [
-                    (
-                        Kind::Vjoy,
-                        tr!("vJoy — simple", "vJoy — simple"),
-                        tr!("Recommended to start.", "Conseillé pour commencer."),
-                        vec![
-                            (true, tr!("Works with most DirectInput games", "Marche avec la plupart des jeux DirectInput")),
-                            (true, tr!("Lightweight, nothing to keep open as administrator", "Léger, rien à garder ouvert en administrateur")),
-                            (false, tr!("Seen as an unknown wheel: some recent games ignore it or need every control bound by hand", "Vu comme un volant inconnu : certains jeux récents l'ignorent ou demandent d'attribuer chaque commande à la main")),
-                            (false, tr!("Games don't know its rotation: set it in their options", "Les jeux ne connaissent pas sa rotation : réglez-la dans leurs options")),
-                        ],
-                        vec![
-                            (ov.vjoy == VjoyState::Ready, tr!("vJoy 2.2.2 installed", "vJoy 2.2.2 installé")),
-                            (ov.vjoy1 == Vjoy1State::Ready, tr!("vJoy device 11 configured", "Périphérique vJoy 11 configuré")),
-                        ],
-                        vjoy_ready,
-                    ),
-                    (
-                        Kind::G920,
-                        tr!("Virtual Logitech G920 — advanced", "Logitech G920 virtuel — avancé"),
-                        tr!("For games that only know retail wheels.", "Pour les jeux qui ne connaissent que les volants du commerce."),
-                        vec![
-                            (true, tr!("Recognized as a Logitech G920: games load their G920 profile", "Reconnu comme un Logitech G920 : les jeux chargent leur profil G920")),
-                            (true, tr!("Announces the real 270° rotation to games that ask", "Annonce la vraie rotation de 270° aux jeux qui la demandent")),
-                            (false, tr!("Newer, still being tested", "Plus récent, encore en test")),
-                        ],
-                        g920_requirements(ov),
-                        g920_ready,
-                    ),
-                ];
-                for (col, (kind, title, tagline, in_game, needs, ready)) in cols.iter_mut().zip(options) {
-                    let selected = ov.kind == kind;
-                    let mut frame = egui::Frame::group(col.style());
-                    if selected {
-                        frame = frame.stroke(Stroke::new(2.0, BLUE));
-                    }
-                    frame.show(col, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(title).size(16.0).strong());
-                        ui.label(RichText::new(tagline).italics());
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(tr!("In game", "En jeu")).strong());
-                        for (good, text) in in_game {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(if good { "+" } else { "−" }).strong().color(if good { GREEN } else { ORANGE }));
-                                ui.label(text);
+        let (icon, color) = level_icon(level);
+        let folded = matches!(level, Level::Ok | Level::Info);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let id = ui.make_persistent_id(("step", 2, folded));
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, !folded)
+                .show_header(ui, |ui| {
+                    ui.label(RichText::new("2").size(18.0).strong().weak());
+                    ui.label(RichText::new(icon).size(18.0).color(color));
+                    ui.label(RichText::new(tr!("Outputs seen by games", "Sorties vues par les jeux")).size(16.0).strong());
+                    let mut cur = o.get();
+                    output_toggle(ui, &mut cur.vjoy, "vJoy", BLUE, busy);
+                    output_toggle(ui, &mut cur.g920, "G920", GREEN, busy);
+                    output_toggle(ui, &mut cur.xinput, "XInput", PURPLE, busy);
+                    o.set(cur);
+                    ui.add(egui::Label::new(RichText::new(summary).color(color)).truncate());
+                })
+                .body(|ui| {
+                    ui.label(RichText::new(tr!(
+                        "Games cannot use the Xbox 360 wheel directly: the application shows them virtual devices instead. Turn on one or several; with several, the wheel is mirrored to each, and the first one a game sends force feedback to takes it. Per profile (one per game).",
+                        "Les jeux ne savent pas utiliser le volant Xbox 360 directement : l'application leur présente des périphériques virtuels. Activez-en un ou plusieurs ; à plusieurs, le volant est recopié sur chacun, et le premier auquel un jeu envoie du retour de force le prend. Par profil (un par jeu)."
+                    )).weak());
+                    ui.add_space(4.0);
+                    ui.columns(3, |cols| {
+                        let columns: [(u8, &str, &str, Color32, Vec<(bool, &str)>, Vec<(bool, &str)>, bool); 3] = [
+                            (
+                                VJOY,
+                                tr!("vJoy — generic wheel", "vJoy — volant générique"),
+                                tr!("Simple, recommended to start.", "Simple, conseillé pour commencer."),
+                                BLUE,
+                                vec![
+                                    (true, tr!("Works with most DirectInput games", "Marche avec la plupart des jeux DirectInput")),
+                                    (true, tr!("Nothing to keep open as administrator", "Rien à garder ouvert en administrateur")),
+                                    (false, tr!("Unknown wheel: some recent games ignore it or need every control bound by hand", "Volant inconnu : certains jeux récents l'ignorent ou demandent d'attribuer chaque commande à la main")),
+                                ],
+                                vec![
+                                    (ov.vjoy == VjoyState::Ready, tr!("vJoy 2.2.2 installed", "vJoy 2.2.2 installé")),
+                                    (ov.vjoy1 == Vjoy1State::Ready, tr!("vJoy device 11 configured", "Périphérique vJoy 11 configuré")),
+                                ],
+                                vjoy_ready,
+                            ),
+                            (
+                                G920,
+                                tr!("Virtual Logitech G920", "Logitech G920 virtuel"),
+                                tr!("For games that only know retail wheels.", "Pour les jeux qui ne connaissent que les volants du commerce."),
+                                GREEN,
+                                vec![
+                                    (true, tr!("Recognized as a G920: games load their G920 profile", "Reconnu comme un G920 : les jeux chargent leur profil G920")),
+                                    (true, tr!("Announces the real 270° rotation", "Annonce la vraie rotation de 270°")),
+                                    (false, tr!("Needs the application running as administrator", "Demande l'application en administrateur")),
+                                ],
+                                g920_requirements(ov),
+                                g920_ready,
+                            ),
+                            (
+                                XINPUT,
+                                tr!("Xbox 360 controller (XInput)", "Manette Xbox 360 (XInput)"),
+                                tr!("For games that only take a controller.", "Pour les jeux qui ne prennent qu'une manette."),
+                                PURPLE,
+                                vec![
+                                    (true, tr!("The wheel's original layout: steering on the left stick, pedals on the triggers", "Disposition d'origine du volant : direction sur le stick gauche, pédales sur les gâchettes")),
+                                    (false, tr!("Seen as a gamepad, not a wheel: vibration only, no force feedback", "Vue comme une manette, pas un volant : vibration seulement, pas de retour de force")),
+                                ],
+                                vec![(ov.vigem, tr!("ViGEmBus driver installed", "Pilote ViGEmBus installé"))],
+                                xinput_ready,
+                            ),
+                        ];
+                        for (col, (bit, title, tagline, tint, in_game, needs, ready)) in cols.iter_mut().zip(columns) {
+                            let mut cur = o.get();
+                            let flag = match bit {
+                                VJOY => &mut cur.vjoy,
+                                G920 => &mut cur.g920,
+                                _ => &mut cur.xinput,
+                            };
+                            let on = *flag;
+                            let mut frame = egui::Frame::group(col.style());
+                            if on {
+                                frame = frame.stroke(Stroke::new(2.0, tint));
+                            }
+                            frame.show(col, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(RichText::new(title).size(16.0).strong());
+                                ui.label(RichText::new(tagline).italics());
+                                ui.add_space(6.0);
+                                ui.label(RichText::new(tr!("In game", "En jeu")).strong());
+                                for (good, text) in in_game {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(RichText::new(if good { "+" } else { "−" }).strong().color(if good { GREEN } else { ORANGE }));
+                                        ui.label(text);
+                                    });
+                                }
+                                ui.add_space(6.0);
+                                ui.label(RichText::new(tr!("Needed on this PC", "À avoir sur ce PC")).strong());
+                                requirement_list(ui, &needs);
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(if ready { tr!("Ready", "Prêt") } else { tr!("Not ready yet", "Pas encore prêt") })
+                                        .color(if ready { GREEN } else { ORANGE })
+                                        .strong(),
+                                );
+                                ui.add_space(4.0);
+                                let label = if on { tr!("✔ On", "✔ Activée") } else { tr!("Turn on", "Activer") };
+                                output_toggle(ui, flag, label, tint, busy);
                             });
-                        }
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(tr!("Needed on this PC", "À avoir sur ce PC")).strong());
-                        requirement_list(ui, &needs);
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(if ready { tr!("Ready", "Prêt") } else { tr!("Not ready yet", "Pas encore prêt") })
-                                .color(if ready { GREEN } else { ORANGE })
-                                .strong(),
-                        );
-                        ui.add_space(4.0);
-                        if selected {
-                            ui.label(RichText::new(tr!("✔ Chosen", "✔ Choisi")).color(BLUE).strong());
-                        } else if ui.add_enabled(!busy, egui::Button::new(RichText::new(tr!("Choose this one", "Choisir celui-ci")).strong())).clicked() {
-                            pick = Some(kind);
+                            o.set(cur);
                         }
                     });
-                }
-            });
+                });
         });
-        if let Some(kind) = pick {
-            self.edit.virtual_device = kind;
+        ui.add_space(4.0);
+        let new = o.get();
+        if new != self.edit.outputs {
+            self.edit.outputs = new;
             self.engine.set_settings(self.edit.clone());
             self.config.profiles.insert(self.config.active_profile.clone(), self.edit.clone());
             self.save_config();
@@ -672,17 +724,17 @@ impl App {
     }
 
     /// Étape 3 quand le G920 virtuel est choisi : pilote WinUHid et droits administrateur.
-    fn g920_step(&mut self, ui: &mut egui::Ui, ov: &Overview, busy: bool) {
+    fn g920_step(&mut self, ui: &mut egui::Ui, n: u32, ov: &Overview, busy: bool) {
         let (lvl, title) = match ov.g920 {
             G920State::Ready => (Level::Ok, tr!("Virtual G920 (WinUHid)", "G920 virtuel (WinUHid)")),
             G920State::NeedsAdmin => (Level::Warning, tr!("Virtual G920: administrator rights needed", "G920 virtuel : droits administrateur nécessaires")),
             G920State::NotInstalled => (Level::Error, tr!("Virtual G920: driver not installed", "G920 virtuel : pilote non installé")),
             G920State::NotBuilt => (Level::Error, tr!("Virtual G920: driver not built", "G920 virtuel : pilote non compilé")),
         };
-        step_card(ui, 3, lvl, title, &ov.g920_text, |ui| {
+        step_card(ui, n, lvl, title, &ov.g920_text, |ui| {
             ui.label(RichText::new(tr!(
-                "Games see a Logitech G920 (046D:C262) with force feedback. Needs the WinUHid driver, Windows test signing during its installation, and the application running as administrator. To go back to vJoy: Settings → Device seen by games.",
-                "Les jeux voient un Logitech G920 (046D:C262) avec retour de force. Il faut le pilote WinUHid, le mode test de Windows pendant son installation, et l'application lancée en administrateur. Pour revenir à vJoy : Réglages → Périphérique vu par les jeux."
+                "Games see a Logitech G920 (046D:C262) with force feedback. Needs the WinUHid driver, Windows test signing during its installation, and the application running as administrator.",
+                "Les jeux voient un Logitech G920 (046D:C262) avec retour de force. Il faut le pilote WinUHid, le mode test de Windows pendant son installation, et l'application lancée en administrateur."
             )).weak());
             requirement_list(ui, &g920_requirements(ov));
             if self.restart_needed {
@@ -915,28 +967,18 @@ impl App {
             let s = &mut self.edit;
             let busy = self.task.is_some();
             let mut action = None;
-            ui.collapsing(RichText::new(tr!("Device seen by games", "Périphérique vu par les jeux")).strong(), |ui| {
-                for kind in [crate::gamedev::Kind::Vjoy, crate::gamedev::Kind::G920] {
-                    let text = if kind.available() {
-                        kind.label().to_string()
-                    } else {
-                        trf!("{} (in preparation)", "{} (en préparation)", kind.label())
-                    };
-                    ui.add_enabled_ui(kind.available(), |ui| {
-                        ui.radio_value(&mut s.virtual_device, kind, text);
-                    });
-                }
+            ui.collapsing(RichText::new(tr!("Outputs seen by games", "Sorties vues par les jeux")).strong(), |ui| {
+                ui.horizontal(|ui| {
+                    output_toggle(ui, &mut s.outputs.vjoy, "vJoy", BLUE, busy);
+                    output_toggle(ui, &mut s.outputs.g920, "G920", GREEN, busy);
+                    output_toggle(ui, &mut s.outputs.xinput, "XInput", PURPLE, busy);
+                });
                 ui.label(RichText::new(tr!(
-                    "vJoy: a generic virtual wheel, works with most DirectInput games. Virtual G920: recognized as a Logitech wheel by recent games (plan: docs/virtual-g920.md). The wireless receiver setup is the same for both.",
-                    "vJoy : volant virtuel générique, fonctionne avec la plupart des jeux DirectInput. G920 virtuel : reconnu comme un volant Logitech par les jeux récents (plan : docs/virtual-g920.md). Le récepteur sans fil se règle de la même façon dans les deux cas."
+                    "vJoy: generic virtual wheel, works with most DirectInput games. G920: recognized as a Logitech wheel by recent games (administrator rights). XInput: an Xbox 360 controller with the wheel's original layout, for games that only take a controller (vibration only). Several at once: the wheel is mirrored to each, and the first one a game sends force feedback to takes it. Installation: Home page.",
+                    "vJoy : volant virtuel générique, fonctionne avec la plupart des jeux DirectInput. G920 : reconnu comme un volant Logitech par les jeux récents (droits administrateur). XInput : une manette Xbox 360 avec la disposition d'origine du volant, pour les jeux qui ne prennent qu'une manette (vibration seulement). Plusieurs à la fois : le volant est recopié sur chacune, et la première à laquelle un jeu envoie du retour de force le prend. Installation : page d'accueil."
                 )).weak());
                 ui.separator();
-                ui.checkbox(&mut s.xinput_pad, tr!("Also show the wheel as an XInput controller", "Présenter aussi le volant comme une manette XInput"));
-                ui.label(RichText::new(tr!(
-                    "In addition to the device above: an Xbox 360 controller with the wheel's original layout (steering on the left stick, throttle on the right trigger, brake on the left trigger). For games that only take XInput: bind the controls there, and the force feedback to the device above. Needs the ViGEmBus driver. It is seen as a gamepad, not as a wheel.",
-                    "En plus du périphérique ci-dessus : une manette Xbox 360 avec la disposition d'origine du volant (direction sur le stick gauche, accélérateur sur la gâchette droite, frein sur la gâchette gauche). Pour les jeux qui ne prennent que l'XInput : y régler les commandes, et le retour de force sur le périphérique ci-dessus. Nécessite le pilote ViGEmBus. Elle est vue comme une manette, pas comme un volant."
-                )).weak());
-                ui.add_enabled_ui(s.xinput_pad, |ui| {
+                ui.add_enabled_ui(s.outputs.xinput, |ui| {
                     ui.checkbox(&mut s.xinput_rumble, tr!("Pass the controller's vibration to the wheel", "Transmettre la vibration de la manette au volant"))
                         .on_hover_text(tr!(
                             "Vibration the game sends to the XInput controller plays on the wheel's rumble motors, combined with the force feedback vibration (the stronger of the two, motor by motor). Turn off if the game already gives force feedback through the device above and you don't want both.",
@@ -950,7 +992,7 @@ impl App {
                             action = Some(Action::UninstallVigem);
                         }
                     } else {
-                        let color = if s.xinput_pad { egui::Color32::from_rgb(230, 150, 40) } else { ui.visuals().weak_text_color() };
+                        let color = if s.outputs.xinput { egui::Color32::from_rgb(230, 150, 40) } else { ui.visuals().weak_text_color() };
                         ui.label(RichText::new(tr!("○ ViGEmBus not installed", "○ ViGEmBus non installé")).color(color));
                         if ui.add_enabled(!busy && crate::vigempkg::bundled_inf().is_some(), egui::Button::new(RichText::new(Action::InstallVigem.label()).strong())).clicked() {
                             action = Some(Action::InstallVigem);
@@ -1326,19 +1368,31 @@ const VJOY: u8 = 1;
 const G920: u8 = 2;
 const XINPUT: u8 = 4;
 
-/// Périphériques utilisés par le profil : vJoy ou G920, plus la manette XInput si activée.
+/// Couleur de l'étiquette XInput.
+const PURPLE: Color32 = Color32::from_rgb(150, 100, 200);
+
+/// Sorties utilisées par le profil.
 fn active_devices(s: &Settings) -> u8 {
-    let device = match s.virtual_device {
-        crate::gamedev::Kind::Vjoy => VJOY,
-        crate::gamedev::Kind::G920 => G920,
-    };
-    device | if s.xinput_pad { XINPUT } else { 0 }
+    (if s.outputs.vjoy { VJOY } else { 0 }) | (if s.outputs.g920 { G920 } else { 0 }) | (if s.outputs.xinput { XINPUT } else { 0 })
+}
+
+/// Bouton d'une sortie : rempli de sa couleur quand elle est active, en contour sinon.
+fn output_toggle(ui: &mut egui::Ui, on: &mut bool, label: &str, color: Color32, busy: bool) {
+    let text = RichText::new(label).strong().color(if *on { Color32::WHITE } else { color });
+    let button = egui::Button::new(text)
+        .fill(if *on { color } else { Color32::TRANSPARENT })
+        .stroke(Stroke::new(1.5, color))
+        .corner_radius(4.0);
+    let tip = if *on { tr!("On — click to turn off", "Activée — cliquer pour désactiver") } else { tr!("Off — click to turn on", "Désactivée — cliquer pour activer") };
+    if ui.add_enabled(!busy, button).on_hover_text(tip).clicked() {
+        *on = !*on;
+    }
 }
 
 /// Étiquettes « vJoy », « G920 », « XInput » : pleine si le profil utilise ce périphérique,
 /// en contour sinon.
 fn device_tags(ui: &mut egui::Ui, mask: u8, active: u8) {
-    for (bit, name, color) in [(VJOY, "vJoy", BLUE), (G920, "G920", GREEN), (XINPUT, "XInput", Color32::from_rgb(150, 100, 200))] {
+    for (bit, name, color) in [(VJOY, "vJoy", BLUE), (G920, "G920", GREEN), (XINPUT, "XInput", PURPLE)] {
         if mask & bit == 0 {
             continue;
         }
