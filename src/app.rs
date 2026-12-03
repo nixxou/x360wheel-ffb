@@ -144,12 +144,23 @@ impl App {
             self.zadig_steps = true;
         }
         // Un périphérique vJoy par volant connecté (au moins un).
-        let wheels = (0..SLOTS).filter(|n| self.engine.view(*n).connected).count().max(1);
-        vjoy::WANTED_DEVICES.store(wheels, std::sync::atomic::Ordering::Relaxed);
+        vjoy::WANTED_DEVICES.store(self.wanted_vjoy_devices(), std::sync::atomic::Ordering::Relaxed);
         journal::push(action.label());
         let handle = std::thread::spawn(move || action.run());
         self.task = Some(Task { action, handle, restart_bridge });
         self.last_result = None;
+    }
+
+    /// Périphériques vJoy voulus : le réglage « Nombre de volants », ou plus si un volant
+    /// d'un numéro plus élevé est allumé.
+    fn wanted_vjoy_devices(&self) -> usize {
+        let highest = (0..SLOTS).filter(|n| self.engine.view(*n).connected).map(|n| n + 1).max().unwrap_or(1);
+        self.config.wheels.clamp(1, SLOTS).max(highest)
+    }
+
+    /// Périphériques vJoy voulus qui n'existent pas encore.
+    fn missing_vjoy_devices(&self) -> Vec<u32> {
+        (0..self.wanted_vjoy_devices()).map(vjoy::device_for_slot).filter(|rid| !self.overview.vjoy_existing.contains(rid)).collect()
     }
 
     fn poll_task(&mut self) {
@@ -396,6 +407,23 @@ impl App {
                 if ui.add_enabled(can, egui::Button::new(label)).clicked() {
                     self.pending = Some(Action::ConfigureVjoy1);
                 }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(tr!("Number of wheels:", "Nombre de volants :"));
+                    let mut n = self.config.wheels.clamp(1, SLOTS);
+                    for k in 1..=SLOTS {
+                        ui.selectable_value(&mut n, k, k.to_string());
+                    }
+                    if n != self.config.wheels {
+                        self.config.wheels = n;
+                        self.save_config();
+                    }
+                    ui.label(RichText::new(tr!(
+                        "One vJoy device each (11 to 14). vJoy 1 to 10 stay free for other software.",
+                        "Un périphérique vJoy chacun (11 à 14). vJoy 1 à 10 restent libres pour d'autres logiciels."
+                    )).weak());
+                });
+                self.add_vjoy_button(ui, busy);
             });
             }
 
@@ -410,6 +438,10 @@ impl App {
             };
             let n = if ov.kind == crate::gamedev::Kind::G920 { 4 } else { 5 };
             step_card(ui, n, lvl, tr!("Wheel", "Volant"), &text, |ui| {
+                // Un volant de plus allumé sans son périphérique vJoy : le proposer ici aussi.
+                if ov.kind == crate::gamedev::Kind::Vjoy {
+                    self.add_vjoy_button(ui, busy);
+                }
                 if !self.engine.is_running() {
                     if ui.add_enabled(self.overview.ready() && !busy, egui::Button::new(RichText::new(tr!("Start the bridge", "Démarrer le pont")).strong())).clicked() {
                         self.start_bridge();
@@ -448,6 +480,25 @@ impl App {
                 )).weak());
             });
         });
+    }
+
+    /// « Ajouter vJoy 12… » quand des périphériques voulus manquent (vJoy installé).
+    fn add_vjoy_button(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let missing = self.missing_vjoy_devices();
+        if missing.is_empty() || self.overview.vjoy == VjoyState::NotInstalled || self.overview.vjoy1 == Vjoy1State::Missing {
+            return;
+        }
+        let list = missing.iter().map(|n| format!("vJoy {n}")).collect::<Vec<_>>().join(", ");
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(ORANGE, trf!("Missing for your wheels: {list}.", "Manquant pour vos volants : {list}."));
+            if ui.add_enabled(!busy, egui::Button::new(RichText::new(trf!("Add {list}", "Ajouter {list}")).strong())).clicked() {
+                self.pending = Some(Action::ConfigureVjoy1);
+            }
+        });
+        ui.label(RichText::new(tr!(
+            "Adding a device restarts vJoy for a second: do it outside a game.",
+            "Ajouter un périphérique redémarre vJoy une seconde : faites-le hors d'un jeu."
+        )).weak());
     }
 
     /// Étape 2 : choix du périphérique vu par les jeux, les deux options côte à côte.

@@ -75,6 +75,8 @@ pub struct Overview {
     pub secure_boot: bool,
     /// Désinstalleur de vJoy trouvé (bouton « Désinstaller vJoy »).
     pub vjoy_uninstaller: bool,
+    /// Périphériques vJoy des volants (11 à 14) qui existent.
+    pub vjoy_existing: Vec<u32>,
     pub receiver: ReceiverState,
     pub receiver_text: String,
     pub vjoy: VjoyState,
@@ -224,6 +226,7 @@ pub fn run(receiver_in_use: bool, kind: crate::gamedev::Kind) -> Overview {
     };
 
     // --- vJoy ---
+    let mut vjoy_existing = Vec::new();
     let mut vjoy1 = Vjoy1State::Unknown;
     let mut vjoy1_text = tr!("Install vJoy first.", "Installez d'abord vJoy.").to_string();
     // Le pilote doit être dans le magasin de pilotes de Windows : une DLL vJoyInterface.dll
@@ -307,6 +310,7 @@ pub fn run(receiver_in_use: bool, kind: crate::gamedev::Kind) -> Overview {
                     tr!("Use « Configure vJoy 11 automatically ».", "Utilisez « Configurer vJoy 11 automatiquement »."),
                 ),
             });
+            vjoy_existing = (0..crate::protocol::SLOTS).map(vjoy::device_for_slot).filter(|rid| vj.caps(*rid).exists).collect();
             for slot in 1..crate::protocol::SLOTS {
                 let rid = vjoy::device_for_slot(slot);
                 if vj.caps(rid).exists {
@@ -371,5 +375,6 @@ pub fn run(receiver_in_use: bool, kind: crate::gamedev::Kind) -> Overview {
         test_signing: crate::system::test_signing_on(),
         secure_boot: crate::system::secure_boot_on(),
         vjoy_uninstaller: crate::setup::vjoy_uninstaller().is_some() || vjoy_driver_in_store(),
+        vjoy_existing,
         receiver, receiver_text, vjoy, vjoy_text, vjoy1, vjoy1_text, details }
 }

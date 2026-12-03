@@ -176,6 +176,8 @@ pub struct Config {
     pub autostart: bool,
     /// Langue de l'interface (anglais par défaut).
     pub language: crate::i18n::Language,
+    /// Nombre de volants prévus (1 à 4) : autant de périphériques vJoy (11 à 14) créés.
+    pub wheels: usize,
 }
 
 pub const DEFAULT_PROFILE: &str = "Default";
@@ -189,6 +191,7 @@ impl Default for Config {
             profiles,
             autostart: true,
             language: crate::i18n::Language::English,
+            wheels: 1,
         }
     }
 }

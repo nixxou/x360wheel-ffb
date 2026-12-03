@@ -27,9 +27,15 @@ pub fn vjoy_args(rid: u32) -> String {
 }
 
 /// Périphériques vJoy à créer : 11, puis un par volant supplémentaire connecté.
+/// Ceux qui existent déjà avec la bonne configuration ne sont pas recréés : recréer un
+/// périphérique redémarre vJoy, et un jeu ouvert perdrait le volant.
 fn wanted_devices() -> Vec<u32> {
     let n = crate::vjoy::WANTED_DEVICES.load(std::sync::atomic::Ordering::Relaxed).clamp(1, crate::protocol::SLOTS);
-    (0..n).map(crate::vjoy::device_for_slot).collect()
+    let vj = crate::vjoy::get().ok();
+    (0..n)
+        .map(crate::vjoy::device_for_slot)
+        .filter(|rid| !vj.as_ref().is_some_and(|vj| crate::diagnostics::vjoy1_problems(&vj.caps(*rid)).is_empty()))
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
