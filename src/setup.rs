@@ -20,8 +20,17 @@ pub const VJOY_SIZE: &str = "5.1 MB";
 /// Version attendue de la DLL et du pilote vJoy (2.2.2).
 pub const VJOY_VERSION: u16 = 0x222;
 
-/// Configuration de vJoy 1 : axes X Y Z, 16 boutons, 1 POV discret, tous les effets.
-pub const VJOY1_ARGS: &str = "1 -f -a x y z -b 16 -s 1 -e all";
+/// Configuration d'un périphérique vJoy de volant : axes X Y Z, 16 boutons, 1 POV discret,
+/// tous les effets.
+pub fn vjoy_args(rid: u32) -> String {
+    format!("{rid} -f -a x y z -b 16 -s 1 -e all")
+}
+
+/// Périphériques vJoy à créer : 11, puis un par volant supplémentaire connecté.
+fn wanted_devices() -> Vec<u32> {
+    let n = crate::vjoy::WANTED_DEVICES.load(std::sync::atomic::Ordering::Relaxed).clamp(1, crate::protocol::SLOTS);
+    (0..n).map(crate::vjoy::device_for_slot).collect()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -46,7 +55,7 @@ impl Action {
             Action::RestoreMicrosoftDriver => tr!("Restore the Microsoft driver", "Revenir au pilote Microsoft"),
             Action::InstallVjoy => tr!("Install vJoy 2.2.2", "Installer vJoy 2.2.2"),
             Action::UninstallVjoy => tr!("Uninstall vJoy", "Désinstaller vJoy"),
-            Action::ConfigureVjoy1 => tr!("Configure vJoy 1 automatically", "Configurer vJoy 1 automatiquement"),
+            Action::ConfigureVjoy1 => tr!("Configure vJoy 11 automatically", "Configurer vJoy 11 automatiquement"),
             Action::InstallWinUhid => tr!("Install the WinUHid driver", "Installer le pilote WinUHid"),
             Action::EnableTestMode => tr!("Turn on Windows test mode", "Activer le mode test de Windows"),
             Action::DisableTestMode => tr!("Turn off Windows test mode", "Désactiver le mode test de Windows"),
@@ -72,13 +81,13 @@ impl Action {
             )
             .to_string(),
             Action::InstallVjoy if crate::vjoypkg::bundle_dir().is_some() => tr!(
-                "Install the vJoy 2.2.2 driver shipped with this application (signed by its authors, unchanged), then create vJoy 1 with steering, two pedals, 16 buttons, a D-pad and every force feedback effect. Nothing is downloaded. Requires administrator rights.",
-                "Installer le pilote vJoy 2.2.2 livré avec l'application (signé par ses auteurs, non modifié), puis créer vJoy 1 avec la direction, deux pédales, 16 boutons, une croix et tous les effets de retour de force. Rien n'est téléchargé. Demande les droits administrateur."
+                "Install the vJoy 2.2.2 driver shipped with this application (signed by its authors, unchanged), then create vJoy 11 with steering, two pedals, 16 buttons, a D-pad and every force feedback effect. Nothing is downloaded. Requires administrator rights.",
+                "Installer le pilote vJoy 2.2.2 livré avec l'application (signé par ses auteurs, non modifié), puis créer vJoy 11 avec la direction, deux pédales, 16 boutons, une croix et tous les effets de retour de force. Rien n'est téléchargé. Demande les droits administrateur."
             )
             .to_string(),
             Action::InstallVjoy => trf!(
-                "Download the official vJoy 2.2.2 installer ({VJOY_SIZE}) from github.com/BrunnerInnovation/vJoy, check its signature, install it without its wizard, then configure vJoy 1. Requires administrator rights.",
-                "Télécharger l'installateur officiel de vJoy 2.2.2 ({VJOY_SIZE}) depuis github.com/BrunnerInnovation/vJoy, vérifier sa signature, l'installer sans son assistant, puis configurer vJoy 1. Demande les droits administrateur."
+                "Download the official vJoy 2.2.2 installer ({VJOY_SIZE}) from github.com/BrunnerInnovation/vJoy, check its signature, install it without its wizard, then configure vJoy 11. Requires administrator rights.",
+                "Télécharger l'installateur officiel de vJoy 2.2.2 ({VJOY_SIZE}) depuis github.com/BrunnerInnovation/vJoy, vérifier sa signature, l'installer sans son assistant, puis configurer vJoy 11. Demande les droits administrateur."
             ),
             Action::UninstallVjoy => tr!(
                 "Run the vJoy uninstaller. Games will no longer see the virtual wheel.",
@@ -86,8 +95,8 @@ impl Action {
             )
             .to_string(),
             Action::ConfigureVjoy1 => tr!(
-                "Recreate vJoy device 1 with steering, two pedal axes, 16 buttons, a D-pad and every force feedback effect. The bridge stops during the change. Requires administrator rights.",
-                "Recréer le périphérique vJoy 1 avec la direction, deux axes de pédales, 16 boutons, une croix et tous les effets de retour de force. Le pont s'arrête pendant la modification. Demande les droits administrateur."
+                "Recreate vJoy device 11 with steering, two pedal axes, 16 buttons, a D-pad and every force feedback effect. The bridge stops during the change. Requires administrator rights.",
+                "Recréer le périphérique vJoy 11 avec la direction, deux axes de pédales, 16 boutons, une croix et tous les effets de retour de force. Le pont s'arrête pendant la modification. Demande les droits administrateur."
             )
             .to_string(),
             Action::InstallWinUhid => tr!(
@@ -240,7 +249,7 @@ pnputil.exe /scan-devices
 }
 
 /// Exécuté par l'application relancée en administrateur (`--install-vjoy`) : pilote livré,
-/// puis vJoy activé et vJoy 1 créé avec notre configuration, comme le ferait l'installateur.
+/// puis vJoy activé et vJoy 11 créé avec notre configuration, comme le ferait l'installateur.
 pub fn install_vjoy_bundled_elevated() -> Result<String, String> {
     let mut log = crate::vjoypkg::install()?;
     let exe = crate::vjoy::dll_path().with_file_name("vJoyConfig.exe");
@@ -249,8 +258,9 @@ pub fn install_vjoy_bundled_elevated() -> Result<String, String> {
     }
     // Laisser Windows démarrer le périphérique avant de le configurer.
     std::thread::sleep(std::time::Duration::from_secs(2));
-    let args: Vec<&str> = VJOY1_ARGS.split_whitespace().collect();
-    for a in [vec!["enable", "on"], args, vec!["-t", "1"]] {
+    let mut runs: Vec<Vec<String>> = vec![vec!["enable".into(), "on".into()]];
+    runs.extend(wanted_devices().into_iter().map(|rid| vjoy_args(rid).split_whitespace().map(String::from).collect()));
+    for a in runs {
         let out = std::process::Command::new(&exe)
             .args(&a)
             .creation_flags(0x0800_0000)
@@ -266,20 +276,21 @@ fn install_vjoy_bundled() -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let result = system::work_dir()?.join(crate::CLI_RESULT_FILE);
     let _ = std::fs::remove_file(&result);
-    let code = system::run_elevated(&exe, "--install-vjoy", false)?;
+    let n = crate::vjoy::WANTED_DEVICES.load(std::sync::atomic::Ordering::Relaxed);
+    let code = system::run_elevated(&exe, &format!("--install-vjoy {n}"), false)?;
     let text = std::fs::read_to_string(&result).unwrap_or_default();
     if code != 0 {
         return Err(text);
     }
     std::thread::sleep(std::time::Duration::from_millis(1500));
-    let ok = crate::vjoy::get().map(|vj| crate::diagnostics::vjoy1_problems(&vj.caps(1)).is_empty()).unwrap_or(false);
+    let ok = crate::vjoy::get().map(|vj| crate::diagnostics::vjoy1_problems(&vj.caps(crate::vjoy::FIRST_DEVICE)).is_empty()).unwrap_or(false);
     if !ok {
         return Ok(trf!(
-            "vJoy installed, but vJoy 1 does not have the expected configuration yet. Restart Windows if asked, then click « Configure vJoy 1 ».\n{text}",
-            "vJoy installé, mais vJoy 1 n'a pas encore la configuration attendue. Redémarrez Windows si demandé, puis cliquez sur « Configurer vJoy 1 ».\n{text}"
+            "vJoy installed, but vJoy 11 does not have the expected configuration yet. Restart Windows if asked, then click « Configure vJoy 11 ».\n{text}",
+            "vJoy installé, mais vJoy 11 n'a pas encore la configuration attendue. Redémarrez Windows si demandé, puis cliquez sur « Configurer vJoy 11 ».\n{text}"
         ));
     }
-    Ok(tr!("vJoy installed and vJoy 1 configured.", "vJoy installé et vJoy 1 configuré.").to_string())
+    Ok(tr!("vJoy installed and vJoy 11 configured.", "vJoy installé et vJoy 11 configuré.").to_string())
 }
 
 fn install_vjoy() -> Result<String, String> {
@@ -292,13 +303,13 @@ fn install_vjoy() -> Result<String, String> {
     if code != 0 {
         return Err(trf!("the installer ended with code {code}", "l'installateur s'est terminé avec le code {code}"));
     }
-    // Puis vJoy 1 configuré dans la foulée.
+    // Puis vJoy 11 configuré dans la foulée.
     std::thread::sleep(std::time::Duration::from_secs(2));
     match configure_vjoy1() {
-        Ok(_) => Ok(tr!("vJoy installed and vJoy 1 configured.", "vJoy installé et vJoy 1 configuré.").to_string()),
+        Ok(_) => Ok(tr!("vJoy installed and vJoy 11 configured.", "vJoy installé et vJoy 11 configuré.").to_string()),
         Err(e) => Ok(trf!(
-            "vJoy installed, but vJoy 1 is not configured yet ({e}). Restart Windows if asked, then click « Configure vJoy 1 ».",
-            "vJoy installé, mais vJoy 1 n'est pas encore configuré ({e}). Redémarrez Windows si demandé, puis cliquez sur « Configurer vJoy 1 »."
+            "vJoy installed, but vJoy 11 is not configured yet ({e}). Restart Windows if asked, then click « Configure vJoy 11 ».",
+            "vJoy installé, mais vJoy 11 n'est pas encore configuré ({e}). Redémarrez Windows si demandé, puis cliquez sur « Configurer vJoy 11 »."
         )),
     }
 }
@@ -358,17 +369,20 @@ fn configure_vjoy1() -> Result<String, String> {
     if !exe.exists() {
         return Err(trf!("{} not found: install vJoy first", "{} introuvable : installez d'abord vJoy", exe.display()));
     }
-    // Une seule demande de droits pour activer vJoy et créer le périphérique 1.
-    let script = format!("& '{0}' enable on\r\n& '{0}' {VJOY1_ARGS}\r\n& '{0}' -t 1", exe.display());
+    // Une seule demande de droits pour activer vJoy et créer les périphériques des volants.
+    let mut script = format!("& '{}' enable on", exe.display());
+    for rid in wanted_devices() {
+        script.push_str(&format!("\r\n& '{}' {}", exe.display(), vjoy_args(rid)));
+    }
     let (code, _log) = system::run_elevated_powershell(&script)?;
     // Le code de sortie de vJoyConfig n'est pas documenté : on vérifie le résultat.
     std::thread::sleep(std::time::Duration::from_millis(1500));
-    let ok = crate::vjoy::get().map(|vj| crate::diagnostics::vjoy1_problems(&vj.caps(1)).is_empty()).unwrap_or(false);
+    let ok = crate::vjoy::get().map(|vj| crate::diagnostics::vjoy1_problems(&vj.caps(crate::vjoy::FIRST_DEVICE)).is_empty()).unwrap_or(false);
     if !ok {
         return Err(trf!(
-            "vJoy 1 is still not configured as expected (vJoyConfig code {code})",
-            "vJoy 1 n'a toujours pas la configuration attendue (code de vJoyConfig {code})"
+            "vJoy 11 is still not configured as expected (vJoyConfig code {code})",
+            "vJoy 11 n'a toujours pas la configuration attendue (code de vJoyConfig {code})"
         ));
     }
-    Ok(tr!("vJoy 1 configured.", "vJoy 1 configuré.").to_string())
+    Ok(tr!("vJoy 11 configured.", "vJoy 11 configuré.").to_string())
 }

@@ -143,8 +143,8 @@ impl Engine {
         let route = FFB_ROUTE.get_or_init(|| {
             let route = Mutex::new(Weak::new());
             vj.register_ffb(Arc::new(|rid, p| {
-                if let Some(engine) = FFB_ROUTE.get().and_then(|r| r.lock().unwrap().upgrade()) {
-                    engine.on_ffb(rid, p);
+                if let (Some(engine), Some(slot)) = (FFB_ROUTE.get().and_then(|r| r.lock().unwrap().upgrade()), vjoy::slot_for_device(rid)) {
+                    engine.on_ffb(slot, p);
                 }
             }));
             route
@@ -306,7 +306,7 @@ impl Engine {
             let me = self.me.clone();
             let sink: gamedev::FfbSink = Arc::new(move |p| {
                 if let Some(engine) = me.upgrade() {
-                    engine.on_ffb(slot as u32 + 1, p);
+                    engine.on_ffb(slot, p);
                 }
             });
             match gamedev::open(cfg.virtual_device, slot, sink, cfg.rotation.round() as u16) {
@@ -382,9 +382,10 @@ impl Engine {
         dev.send(&out);
     }
 
-    fn on_ffb(&self, rid: u32, p: Ffb) {
-        if (1..=SLOTS as u32).contains(&rid) {
-            self.slots[rid as usize - 1].lock().unwrap().game.handle(p, Instant::now());
+    /// Effet envoyé par le jeu au périphérique du volant `slot`.
+    fn on_ffb(&self, slot: usize, p: Ffb) {
+        if slot < SLOTS {
+            self.slots[slot].lock().unwrap().game.handle(p, Instant::now());
         }
     }
 

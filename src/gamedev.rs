@@ -50,7 +50,7 @@ pub struct Output {
 }
 
 pub trait GameDevice: Send {
-    /// Description courte (« recopié sur vJoy 1 »…).
+    /// Description courte (« recopié sur vJoy 11 »…).
     fn description(&self) -> String;
     fn send(&self, o: &Output);
     /// Tout au neutre (volant déconnecté).
@@ -190,7 +190,7 @@ pub type FfbSink = std::sync::Arc<dyn Fn(vjoy::Ffb) + Send + Sync>;
 pub fn open(kind: Kind, slot: usize, ffb: FfbSink, rotation: u16) -> Result<Box<dyn GameDevice>, String> {
     match kind {
         Kind::Vjoy => {
-            let rid = slot as u32 + 1;
+            let rid = vjoy::device_for_slot(slot);
             let dev = vjoy::get().and_then(|vj| vjoy::Device::acquire(vj, rid))?;
             Ok(Box::new(VjoyDevice(dev)))
         }

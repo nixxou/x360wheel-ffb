@@ -99,7 +99,7 @@ fn service_installed(name: &str) -> bool {
     hklm.open_subkey(format!("SYSTEM\\CurrentControlSet\\Services\\{name}")).is_ok()
 }
 
-/// Écarts entre vJoy 1 et la configuration attendue (vide si tout va bien).
+/// Écarts entre vJoy 11 et la configuration attendue (vide si tout va bien).
 pub fn vjoy1_problems(caps: &DeviceCaps) -> Vec<String> {
     let mut p = Vec::new();
     if !caps.exists {
@@ -261,7 +261,7 @@ pub fn run(receiver_in_use: bool, kind: crate::gamedev::Kind) -> Overview {
                     Level::Error,
                     tr!("vJoy enabled", "vJoy activé"),
                     tr!("vJoy is disabled", "vJoy est désactivé"),
-                    tr!("Configure vJoy 1 automatically, or tick « Enable vJoy » in Configure vJoy.", "Configurez vJoy 1 automatiquement, ou cochez « Enable vJoy » dans Configure vJoy."),
+                    tr!("Configure vJoy 11 automatically, or tick « Enable vJoy » in Configure vJoy.", "Configurez vJoy 11 automatiquement, ou cochez « Enable vJoy » dans Configure vJoy."),
                 ));
                 VjoyState::Disabled
             } else if !same || drv != VJOY_VERSION {
@@ -280,11 +280,11 @@ pub fn run(receiver_in_use: bool, kind: crate::gamedev::Kind) -> Overview {
                 details.push(check(Level::Error, tr!("vJoy force feedback", "Retour de force vJoy"), tr!("not supported by this driver", "non géré par ce pilote"), ""));
             }
 
-            let caps = vj.caps(1);
+            let caps = vj.caps(vjoy::FIRST_DEVICE);
             let problems = vjoy1_problems(&caps);
             let busy_elsewhere = caps.status == vjoy::STAT_BUSY && caps.owner_pid as u32 != std::process::id();
             (vjoy1, vjoy1_text) = if !caps.exists {
-                (Vjoy1State::Missing, tr!("Device 1 does not exist yet.", "Le périphérique 1 n'existe pas encore.").to_string())
+                (Vjoy1State::Missing, tr!("Device 11 does not exist yet.", "Le périphérique 11 n'existe pas encore.").to_string())
             } else if !problems.is_empty() {
                 (Vjoy1State::Misconfigured, problems.join(" ; "))
             } else if busy_elsewhere {
@@ -293,26 +293,28 @@ pub fn run(receiver_in_use: bool, kind: crate::gamedev::Kind) -> Overview {
                 (Vjoy1State::Ready, tr!("Steering, pedals, 16 buttons, D-pad, all effects.", "Direction, pédales, 16 boutons, croix, tous les effets.").to_string())
             };
             details.push(match vjoy1 {
-                Vjoy1State::Ready => check(Level::Ok, tr!("vJoy device 1", "Périphérique vJoy 1"), vjoy1_text.clone(), ""),
+                Vjoy1State::Ready => check(Level::Ok, tr!("vJoy device 11", "Périphérique vJoy 11"), vjoy1_text.clone(), ""),
                 Vjoy1State::Busy => check(
                     Level::Error,
-                    tr!("vJoy device 1", "Périphérique vJoy 1"),
+                    tr!("vJoy device 11", "Périphérique vJoy 11"),
                     vjoy1_text.clone(),
                     tr!("Close the other program that feeds vJoy (old Python bridge, feeder…).", "Fermez l'autre programme qui alimente vJoy (ancien pont Python, feeder…)."),
                 ),
                 _ => check(
                     Level::Error,
-                    tr!("vJoy device 1", "Périphérique vJoy 1"),
+                    tr!("vJoy device 11", "Périphérique vJoy 11"),
                     vjoy1_text.clone(),
-                    tr!("Use « Configure vJoy 1 automatically ».", "Utilisez « Configurer vJoy 1 automatiquement »."),
+                    tr!("Use « Configure vJoy 11 automatically ».", "Utilisez « Configurer vJoy 11 automatiquement »."),
                 ),
             });
-            for rid in 2..=4u32 {
+            for slot in 1..crate::protocol::SLOTS {
+                let rid = vjoy::device_for_slot(slot);
                 if vj.caps(rid).exists {
+                    let n = slot + 1;
                     details.push(check(
                         Level::Info,
                         &trf!("vJoy device {rid}", "Périphérique vJoy {rid}"),
-                        trf!("present: wheel P{rid} possible", "présent : volant J{rid} possible"),
+                        trf!("present: wheel P{n} possible", "présent : volant J{n} possible"),
                         "",
                     ));
                 }

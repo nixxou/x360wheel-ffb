@@ -33,6 +33,24 @@ pub const EFFECT_USAGES: [(u32, u32); 11] = [
     (0x43, 11),
 ];
 
+/// Premier périphérique vJoy utilisé (volant J1) ; J2 à J4 suivent (12 à 14). Les numéros
+/// bas restent libres pour les autres logiciels, qui prennent presque tous vJoy 1.
+pub const FIRST_DEVICE: u32 = 11;
+
+/// Nombre de périphériques vJoy à créer lors de la configuration (au moins 1) ; fixé par
+/// l'interface d'après le nombre de volants connectés.
+pub static WANTED_DEVICES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+
+/// Périphérique vJoy du volant `slot` (0 à 3).
+pub fn device_for_slot(slot: usize) -> u32 {
+    FIRST_DEVICE + slot as u32
+}
+
+/// Volant (0 à 3) d'un périphérique vJoy, s'il en est un des nôtres.
+pub fn slot_for_device(rid: u32) -> Option<usize> {
+    (FIRST_DEVICE..FIRST_DEVICE + crate::protocol::SLOTS as u32).contains(&rid).then(|| (rid - FIRST_DEVICE) as usize)
+}
+
 pub fn dll_path() -> PathBuf {
     // vJoy livré avec l'application en priorité (voir vjoypkg.rs).
     if let Some(p) = crate::vjoypkg::bundled_dll() {

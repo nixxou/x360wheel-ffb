@@ -31,7 +31,13 @@ fn run_cli(arg: &str) -> Option<i32> {
     let result = match arg {
         "--install-winusb" => winusb::install(false),
         "--winusb-dry-run" => winusb::install(true),
-        "--install-vjoy" => setup::install_vjoy_bundled_elevated(),
+        "--install-vjoy" => {
+            // Nombre de périphériques vJoy à créer, transmis par l'application non élevée.
+            if let Some(n) = std::env::args().nth(2).and_then(|n| n.parse().ok()) {
+                vjoy::WANTED_DEVICES.store(n, std::sync::atomic::Ordering::Relaxed);
+            }
+            setup::install_vjoy_bundled_elevated()
+        }
         "--uninstall-vjoy" => vjoypkg::uninstall(),
         _ => return None,
     };

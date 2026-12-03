@@ -143,6 +143,9 @@ impl App {
         if action == Action::OpenZadig {
             self.zadig_steps = true;
         }
+        // Un périphérique vJoy par volant connecté (au moins un).
+        let wheels = (0..SLOTS).filter(|n| self.engine.view(*n).connected).count().max(1);
+        vjoy::WANTED_DEVICES.store(wheels, std::sync::atomic::Ordering::Relaxed);
         journal::push(action.label());
         let handle = std::thread::spawn(move || action.run());
         self.task = Some(Task { action, handle, restart_bridge });
@@ -372,12 +375,12 @@ impl App {
                 });
             });
 
-            // Étape 3 : vJoy 1.
+            // Étape 3 : vJoy 11.
             let (lvl, title) = match ov.vjoy1 {
-                Vjoy1State::Ready => (Level::Ok, tr!("vJoy device 1", "Périphérique vJoy 1")),
-                Vjoy1State::Busy => (Level::Error, tr!("vJoy device 1: used by another program", "Périphérique vJoy 1 : utilisé par un autre programme")),
-                Vjoy1State::Unknown => (Level::Info, tr!("vJoy device 1", "Périphérique vJoy 1")),
-                _ => (Level::Error, tr!("vJoy device 1: to configure", "Périphérique vJoy 1 : à configurer")),
+                Vjoy1State::Ready => (Level::Ok, tr!("vJoy device 11", "Périphérique vJoy 11")),
+                Vjoy1State::Busy => (Level::Error, tr!("vJoy device 11: used by another program", "Périphérique vJoy 11 : utilisé par un autre programme")),
+                Vjoy1State::Unknown => (Level::Info, tr!("vJoy device 11", "Périphérique vJoy 11")),
+                _ => (Level::Error, tr!("vJoy device 11: to configure", "Périphérique vJoy 11 : à configurer")),
             };
             step_card(ui, 4, lvl, title, &ov.vjoy1_text, |ui| {
                 ui.label(RichText::new(tr!(
@@ -386,7 +389,7 @@ impl App {
                 )).weak());
                 let can = ov.vjoy != VjoyState::NotInstalled && !busy;
                 let label = if ov.vjoy1 == Vjoy1State::Ready {
-                    RichText::new(tr!("Reconfigure vJoy 1", "Reconfigurer vJoy 1"))
+                    RichText::new(tr!("Reconfigure vJoy 11", "Reconfigurer vJoy 11"))
                 } else {
                     RichText::new(Action::ConfigureVjoy1.label()).strong()
                 };
@@ -484,7 +487,7 @@ impl App {
                         ],
                         vec![
                             (ov.vjoy == VjoyState::Ready, tr!("vJoy 2.2.2 installed", "vJoy 2.2.2 installé")),
-                            (ov.vjoy1 == Vjoy1State::Ready, tr!("vJoy device 1 configured", "Périphérique vJoy 1 configuré")),
+                            (ov.vjoy1 == Vjoy1State::Ready, tr!("vJoy device 11 configured", "Périphérique vJoy 11 configuré")),
                         ],
                         vjoy_ready,
                     ),
