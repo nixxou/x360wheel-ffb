@@ -86,6 +86,9 @@ fn writer() -> &'static Mutex<Writer> {
 
 /// File de l'application, ouverte au besoin (nouvel essai au plus une fois par seconde).
 fn ring() -> Option<shm::Ring> {
+    if cfg!(test) {
+        return None; // les tests n'écrivent pas dans la file de l'application qui tourne
+    }
     let mut w = writer().lock().unwrap_or_else(|e| e.into_inner());
     if w.mapping.as_ref().is_some_and(|m| !m.ring.valid()) {
         w.mapping = None;

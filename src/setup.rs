@@ -419,36 +419,43 @@ fn run_vjoy_config(args: &[String]) -> i32 {
 pub fn hide_our_vjoy() {
     std::thread::spawn(|| {
         let _g = VJOY_SESSION.lock().unwrap_or_else(|e| e.into_inner());
-        let ours: Vec<u32> = vjoy_configured_devices().into_iter().filter(|r| crate::vjoy::slot_for_device(*r).is_some()).collect();
-        if ours.is_empty() {
-            return;
-        }
-        let mut noted: Vec<u32> = std::fs::read_to_string(vjoy_hidden_file()).unwrap_or_default().split_whitespace().filter_map(|n| n.parse().ok()).collect();
-        for r in &ours {
-            if !noted.contains(r) {
-                noted.push(*r);
-            }
-        }
         let f = vjoy_hidden_file();
-        let _ = std::fs::create_dir_all(f.parent().unwrap_or(std::path::Path::new(".")));
-        if std::fs::write(&f, noted.iter().map(u32::to_string).collect::<Vec<_>>().join(" ")).is_err() {
-            return; // sans note, on ne retire rien : on ne saurait pas les recréer
+        let note = std::fs::read_to_string(&f).unwrap_or_default();
+        let mut noted: Vec<u32> = note.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+        let was_disabled = note.split_whitespace().any(|w| w == "disabled");
+        let ours: Vec<u32> = vjoy_configured_devices().into_iter().filter(|r| crate::vjoy::slot_for_device(*r).is_some()).collect();
+        if !ours.is_empty() {
+            for r in &ours {
+                if !noted.contains(r) {
+                    noted.push(*r);
+                }
+            }
+            let _ = std::fs::create_dir_all(f.parent().unwrap_or(std::path::Path::new(".")));
+            if std::fs::write(&f, noted.iter().map(u32::to_string).collect::<Vec<_>>().join(" ")).is_err() {
+                return; // sans note, on ne retire rien : on ne saurait pas les recréer
+            }
+            let mut args = vec!["-d".to_string()];
+            args.extend(ours.iter().map(u32::to_string));
+            let code = run_vjoy_config(&args);
+            let list = ours.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+            crate::journal::push(trf!(
+                "G920 mode: vJoy {list} removed for the session (code {code})",
+                "Mode G920 : vJoy {list} retiré pour la session (code {code})"
+            ));
         }
-        let mut args = vec!["-d".to_string()];
-        args.extend(ours.iter().map(u32::to_string));
-        let code = run_vjoy_config(&args);
-        let list = ours.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
-        crate::journal::push(trf!(
-            "G920 mode: vJoy {list} removed for the session (code {code})",
-            "Mode G920 : vJoy {list} retiré pour la session (code {code})"
-        ));
-        // Sans aucun autre vJoy configuré, le pilote garde quand même un « vJoy Device » visible
-        // des jeux (mesuré) : on le désactive aussi, s'il ne sert à personne d'autre.
+        if noted.is_empty() {
+            return; // rien de nous n'a été retiré : on ne touche pas au périphérique vJoy
+        }
+        // Sans aucun vJoy configuré, le pilote garde un « vJoy Device » qui apparaît et disparaît
+        // en boucle dans joy.cpl (mesuré) : on le désactive, s'il ne sert à personne d'autre.
+        // Vérifié à chaque fois : il a pu être réactivé entre-temps.
         if vjoy_configured_devices().is_empty() {
             match crate::vjoypkg::set_enabled(false) {
                 Ok(n) if n > 0 => {
                     let _ = std::fs::write(&f, format!("{} disabled", noted.iter().map(u32::to_string).collect::<Vec<_>>().join(" ")));
-                    crate::journal::push(trf!("G920 mode: vJoy device disabled for the session", "Mode G920 : périphérique vJoy désactivé pour la session"));
+                    if !was_disabled {
+                        crate::journal::push(trf!("G920 mode: vJoy device disabled for the session", "Mode G920 : périphérique vJoy désactivé pour la session"));
+                    }
                 }
                 Ok(_) => {}
                 Err(e) => crate::journal::push(trf!("vJoy device not disabled: {e}", "Périphérique vJoy non désactivé : {e}")),

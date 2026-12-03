@@ -23,6 +23,9 @@ pub fn push(msg: impl Into<String>) {
 /// au-delà de 1 Mo.
 fn append_to_file(line: &str) {
     use std::io::Write;
+    if cfg!(test) {
+        return; // les tests n'écrivent pas dans le journal réel
+    }
     let Some(dir) = dirs::data_local_dir().map(|d| d.join("x360wheel-ffb")) else { return };
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("journal.log");
