@@ -276,16 +276,61 @@ unsafe extern "system" fn drv_release(this: *mut Driver) -> u32 {
     left
 }
 
-/// Volant visé d'après le chemin du périphérique : l'instance WinUHid s'appelle
-/// `x360wheel-ffb-P1` à `-P4`.
-fn slot_from_path(path: &str) -> u32 {
-    let up = path.to_uppercase();
+/// Volant (0-3) d'après un texte qui contient le nom d'instance WinUHid `x360wheel-ffb-P1` à `-P4`.
+fn slot_in(text: &str) -> Option<u32> {
+    let up = text.to_uppercase();
     up.find("X360WHEEL-FFB-P")
         .and_then(|i| up[i + 15..].chars().next())
         .and_then(|c| c.to_digit(10))
         .filter(|d| (1..=4).contains(d))
         .map(|d| d - 1)
-        .unwrap_or(0xFF)
+}
+
+/// Identifiant d'instance d'après un chemin d'interface :
+/// `\\?\HID#X&Col01#2&abc&0&0000#{guid}` donne `HID\X&Col01\2&abc&0&0000`.
+fn instance_from_path(path: &str) -> Option<String> {
+    let p = path.strip_prefix(r"\\?\").or_else(|| path.strip_prefix(r"\\.\")).unwrap_or(path);
+    let p = match p.rfind("#{") {
+        Some(i) => &p[..i],
+        None => p,
+    };
+    (!p.is_empty()).then(|| p.replace('#', r"\"))
+}
+
+/// Volant visé : le chemin donné par DirectInput désigne une collection HID du G920 virtuel
+/// (mesuré : `HID\HID_DEVICE_SYSTEM_VHF&COL01\…`), dont le parent porte le nom d'instance
+/// WinUHid (`VHF\HID_DEVICE_SYSTEM_VHF\…&X360WHEEL-FFB-P1`). 0xFF si introuvable.
+fn slot_from_path(path: &str) -> u32 {
+    if let Some(s) = slot_in(path) {
+        return s;
+    }
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Get_Device_IDW, CM_Get_Parent, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS,
+    };
+    let Some(instance) = instance_from_path(path) else { return 0xFF };
+    let wide: Vec<u16> = instance.encode_utf16().chain(Some(0)).collect();
+    let mut node = 0u32;
+    unsafe {
+        if CM_Locate_DevNodeW(&mut node, wide.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS {
+            return 0xFF;
+        }
+        // Le nœud lui-même, puis ses parents (au plus trois niveaux).
+        for _ in 0..4 {
+            let mut buf = [0u16; 512];
+            if CM_Get_Device_IDW(node, buf.as_mut_ptr(), buf.len() as u32, 0) == CR_SUCCESS {
+                let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                if let Some(s) = slot_in(&String::from_utf16_lossy(&buf[..n])) {
+                    return s;
+                }
+            }
+            let mut parent = 0u32;
+            if CM_Get_Parent(&mut parent, node, 0) != CR_SUCCESS {
+                break;
+            }
+            node = parent;
+        }
+    }
+    0xFF
 }
 
 fn exe_name() -> String {
@@ -721,6 +766,14 @@ mod tests {
         assert_eq!(kind::normalize(0x000F_0043), kind::FRICTION);
         assert_eq!(kind::normalize(kind::SINE), kind::SINE);
         assert_eq!(kind::normalize(0x1234), 0);
+    }
+
+    #[test]
+    fn instance_id_from_interface_path() {
+        assert_eq!(
+            instance_from_path(r"\\?\HID#HID_DEVICE_SYSTEM_VHF&Col01#2&20d52ef3&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}").as_deref(),
+            Some(r"HID\HID_DEVICE_SYSTEM_VHF&Col01\2&20d52ef3&0&0000")
+        );
     }
 
     #[test]
