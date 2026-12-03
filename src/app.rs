@@ -326,6 +326,9 @@ impl App {
                 }
             });
 
+            // Étape 2 : comment les jeux voient le volant (vJoy ou G920 virtuel).
+            self.device_choice(ui, &ov, busy);
+
             if ov.kind == crate::gamedev::Kind::G920 {
                 self.g920_step(ui, &ov, busy);
             } else {
@@ -336,7 +339,7 @@ impl App {
                 VjoyState::Disabled => (Level::Error, tr!("vJoy: disabled", "vJoy : désactivé")),
                 VjoyState::NotInstalled => (Level::Error, tr!("vJoy: not installed", "vJoy : non installé")),
             };
-            step_card(ui, 2, lvl, title, &ov.vjoy_text, |ui| {
+            step_card(ui, 3, lvl, title, &ov.vjoy_text, |ui| {
                 ui.label(RichText::new(tr!(
                     "Games see the wheel through vJoy, a virtual DirectInput wheel with force feedback.",
                     "Les jeux voient le volant à travers vJoy, un volant DirectInput virtuel avec retour de force."
@@ -362,7 +365,7 @@ impl App {
                 Vjoy1State::Unknown => (Level::Info, tr!("vJoy device 1", "Périphérique vJoy 1")),
                 _ => (Level::Error, tr!("vJoy device 1: to configure", "Périphérique vJoy 1 : à configurer")),
             };
-            step_card(ui, 3, lvl, title, &ov.vjoy1_text, |ui| {
+            step_card(ui, 4, lvl, title, &ov.vjoy1_text, |ui| {
                 ui.label(RichText::new(tr!(
                     "Needs: steering axis X, pedal axes Y and Z, 16 buttons, a 4-direction D-pad, every effect.",
                     "Il faut : axe X pour la direction, axes Y et Z pour les pédales, 16 boutons, une croix 4 directions, tous les effets."
@@ -388,7 +391,7 @@ impl App {
             } else {
                 trf!("Connected: {}", "Connecté(s) : {}", wheels.iter().map(|&n| player(n)).collect::<Vec<_>>().join(", "))
             };
-            let n = if ov.kind == crate::gamedev::Kind::G920 { 3 } else { 4 };
+            let n = if ov.kind == crate::gamedev::Kind::G920 { 4 } else { 5 };
             step_card(ui, n, lvl, tr!("Wheel", "Volant"), &text, |ui| {
                 if !self.engine.is_running() {
                     if ui.add_enabled(self.overview.ready() && !busy, egui::Button::new(RichText::new(tr!("Start the bridge", "Démarrer le pont")).strong())).clicked() {
@@ -430,7 +433,97 @@ impl App {
         });
     }
 
-    /// Étape 2 quand le G920 virtuel est choisi : pilote WinUHid et droits administrateur.
+    /// Étape 2 : choix du périphérique vu par les jeux, les deux options côte à côte.
+    fn device_choice(&mut self, ui: &mut egui::Ui, ov: &Overview, busy: bool) {
+        use crate::gamedev::Kind;
+        let vjoy_ready = ov.vjoy == VjoyState::Ready && ov.vjoy1 == Vjoy1State::Ready;
+        let g920_ready = ov.g920 == G920State::Ready;
+        let chosen_ready = match ov.kind {
+            Kind::Vjoy => vjoy_ready,
+            Kind::G920 => g920_ready,
+        };
+        let level = if chosen_ready { Level::Ok } else { Level::Info };
+        let summary = match ov.kind {
+            Kind::Vjoy => tr!("Chosen: vJoy (generic virtual wheel).", "Choisi : vJoy (volant virtuel générique)."),
+            Kind::G920 => tr!("Chosen: virtual Logitech G920.", "Choisi : Logitech G920 virtuel."),
+        };
+        let mut pick = None;
+        step_card(ui, 2, level, tr!("How games see your wheel", "Comment les jeux voient votre volant"), summary, |ui| {
+            ui.label(RichText::new(tr!(
+                "Games cannot use the Xbox 360 wheel directly: the application shows them a virtual wheel instead. Choose which one. You can change at any time, and per profile (one per game).",
+                "Les jeux ne savent pas utiliser le volant Xbox 360 directement : l'application leur présente un volant virtuel à la place. Choisissez lequel. Vous pouvez changer à tout moment, et par profil (un par jeu)."
+            )).weak());
+            ui.add_space(4.0);
+            ui.columns(2, |cols| {
+                let options = [
+                    (
+                        Kind::Vjoy,
+                        tr!("vJoy — simple", "vJoy — simple"),
+                        tr!("Recommended to start.", "Conseillé pour commencer."),
+                        [
+                            tr!("✔ Signed driver: installs like any program", "✔ Pilote signé : s'installe comme un programme"),
+                            tr!("✔ No administrator rights to play", "✔ Pas de droits administrateur pour jouer"),
+                            tr!("✔ Works with most DirectInput games", "✔ Marche avec la plupart des jeux DirectInput"),
+                            tr!("✖ Seen as an unknown wheel: some recent games ignore it or need manual binding", "✖ Vu comme un volant inconnu : certains jeux récents l'ignorent ou demandent de tout attribuer"),
+                        ],
+                        if vjoy_ready { tr!("Ready", "Prêt") } else { tr!("To install (vJoy 2.2.2, then vJoy 1)", "À installer (vJoy 2.2.2, puis vJoy 1)") },
+                        vjoy_ready,
+                    ),
+                    (
+                        Kind::G920,
+                        tr!("Virtual Logitech G920 — advanced", "Logitech G920 virtuel — avancé"),
+                        tr!("For games that only know retail wheels.", "Pour les jeux qui ne connaissent que les volants du commerce."),
+                        [
+                            tr!("✔ Recognized as a Logitech G920: games load their G920 profile", "✔ Reconnu comme un Logitech G920 : les jeux chargent leur profil G920"),
+                            tr!("✔ Announces the real 270° rotation to games that ask", "✔ Annonce la vraie rotation de 270° aux jeux qui la demandent"),
+                            tr!("✖ WinUHid driver: Windows test signing needed while installing it", "✖ Pilote WinUHid : mode test de Windows nécessaire pendant son installation"),
+                            tr!("✖ The application must run as administrator", "✖ L'application doit tourner en administrateur"),
+                        ],
+                        match ov.g920 {
+                            G920State::Ready => tr!("Ready", "Prêt"),
+                            G920State::NeedsAdmin => tr!("Installed: restart as administrator", "Installé : relancer en administrateur"),
+                            G920State::NotInstalled => tr!("To install (WinUHid driver)", "À installer (pilote WinUHid)"),
+                            G920State::NotBuilt => tr!("Driver not built (tools/build-winuhid.ps1)", "Pilote non compilé (tools/build-winuhid.ps1)"),
+                        },
+                        g920_ready,
+                    ),
+                ];
+                for (col, (kind, title, tagline, points, status, ready)) in cols.iter_mut().zip(options) {
+                    let selected = ov.kind == kind;
+                    let mut frame = egui::Frame::group(col.style());
+                    if selected {
+                        frame = frame.stroke(Stroke::new(2.0, BLUE));
+                    }
+                    frame.show(col, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(title).size(16.0).strong());
+                        ui.label(RichText::new(tagline).italics());
+                        ui.add_space(4.0);
+                        for p in points {
+                            ui.label(p);
+                        }
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(status).color(if ready { GREEN } else { ORANGE }).strong());
+                        ui.add_space(4.0);
+                        if selected {
+                            ui.label(RichText::new(tr!("✔ Chosen", "✔ Choisi")).color(BLUE).strong());
+                        } else if ui.add_enabled(!busy, egui::Button::new(RichText::new(tr!("Choose this one", "Choisir celui-ci")).strong())).clicked() {
+                            pick = Some(kind);
+                        }
+                    });
+                }
+            });
+        });
+        if let Some(kind) = pick {
+            self.edit.virtual_device = kind;
+            self.engine.set_settings(self.edit.clone());
+            self.config.profiles.insert(self.config.active_profile.clone(), self.edit.clone());
+            self.save_config();
+            self.refresh();
+        }
+    }
+
+    /// Étape 3 quand le G920 virtuel est choisi : pilote WinUHid et droits administrateur.
     fn g920_step(&mut self, ui: &mut egui::Ui, ov: &Overview, busy: bool) {
         let (lvl, title) = match ov.g920 {
             G920State::Ready => (Level::Ok, tr!("Virtual G920 (WinUHid)", "G920 virtuel (WinUHid)")),
@@ -438,7 +531,7 @@ impl App {
             G920State::NotInstalled => (Level::Error, tr!("Virtual G920: driver not installed", "G920 virtuel : pilote non installé")),
             G920State::NotBuilt => (Level::Error, tr!("Virtual G920: driver not built", "G920 virtuel : pilote non compilé")),
         };
-        step_card(ui, 2, lvl, title, &ov.g920_text, |ui| {
+        step_card(ui, 3, lvl, title, &ov.g920_text, |ui| {
             ui.label(RichText::new(tr!(
                 "Games see a Logitech G920 (046D:C262) with force feedback. Needs the WinUHid driver, Windows test signing during its installation, and the application running as administrator. To go back to vJoy: Settings → Device seen by games.",
                 "Les jeux voient un Logitech G920 (046D:C262) avec retour de force. Il faut le pilote WinUHid, le mode test de Windows pendant son installation, et l'application lancée en administrateur. Pour revenir à vJoy : Réglages → Périphérique vu par les jeux."
