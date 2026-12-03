@@ -11,3 +11,6 @@ __pycache__/
 
 # Binaires WinUHid compilés (tools/build-winuhid.ps1)
 /build/
+
+tools/di-ffb-test/*.exe
+tools/di-ffb-test/*.obj
