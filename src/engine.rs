@@ -148,6 +148,15 @@ impl Engine {
             self.close_oem();
             self.open_oem();
         }
+        if changed_device && crate::system::is_elevated() {
+            match self.settings.lock().unwrap().virtual_device {
+                // Retour en mode vJoy : vJoy retiré par les sessions G920 remis.
+                gamedev::Kind::Vjoy if crate::setup::vjoy_hidden() => crate::setup::restore_our_vjoy(),
+                // Mode G920 choisi : vJoy retiré tout de suite, pas seulement au démarrage du pont.
+                gamedev::Kind::G920 => crate::setup::hide_our_vjoy(),
+                _ => {}
+            }
+        }
         if changed_device {
             // Autre périphérique de jeu : on ferme l'actuel, le nouveau s'ouvre au prochain rapport.
             for slot in &self.slots {
@@ -177,6 +186,16 @@ impl Engine {
 
     fn start_inner(self: &Arc<Self>) -> Result<(), String> {
         let vjoy_mode = self.settings.lock().unwrap().virtual_device == gamedev::Kind::Vjoy;
+        if vjoy_mode && crate::setup::vjoy_hidden() {
+            // vJoy retiré par une session G920 : remis avant de s'en servir.
+            let r = if crate::system::is_elevated() { crate::setup::restore_our_vjoy_now() } else { crate::setup::restore_our_vjoy_elevated() };
+            match r {
+                Ok(m) if !m.is_empty() => journal::push(m),
+                Ok(_) => {}
+                Err(e) => return Err(crate::trf!("vJoy not restored: {e}", "vJoy non remis : {e}")),
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
         // vJoy n'est exigé qu'en mode vJoy ; en mode G920, ses effets sont ignorés.
         match vjoy::get() {
             Ok(vj) if vj.enabled() => {
@@ -289,7 +308,6 @@ impl Engine {
         drop(self.oem.lock().unwrap().take());
         if self.oem_registered.swap(false, Ordering::SeqCst) {
             crate::oemreg::end();
-            crate::setup::restore_our_vjoy();
         }
     }
 

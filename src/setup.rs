@@ -457,35 +457,55 @@ pub fn hide_our_vjoy() {
     });
 }
 
-/// Recrée les périphériques vJoy retirés par [`hide_our_vjoy`] (fin de session G920, ou au
-/// lancement après un plantage). Application en administrateur.
+/// Des vJoy ont été retirés par une session G920 et pas encore remis.
+pub fn vjoy_hidden() -> bool {
+    vjoy_hidden_file().exists()
+}
+
+/// Remet vJoy tel qu'avant la première session G920 : périphérique réactivé, vJoy 11 à 14
+/// recréés. Seulement en repassant en mode vJoy (pas à chaque arrêt du pont : en mode G920, vJoy
+/// reste retiré). Application en administrateur ; attend la fin.
+pub fn restore_our_vjoy_now() -> Result<String, String> {
+    let _g = VJOY_SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let f = vjoy_hidden_file();
+    let Ok(text) = std::fs::read_to_string(&f) else { return Ok(String::new()) };
+    let mut log = Vec::new();
+    if text.split_whitespace().any(|w| w == "disabled") {
+        match crate::vjoypkg::set_enabled(true) {
+            Ok(_) => log.push(tr!("vJoy device enabled again", "Périphérique vJoy réactivé").to_string()),
+            Err(e) => return Err(trf!("vJoy device not enabled again: {e}", "Périphérique vJoy non réactivé : {e}")),
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    let ids: Vec<u32> = text.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    for rid in &ids {
+        let args: Vec<String> = vjoy_args(*rid).split_whitespace().map(String::from).collect();
+        run_vjoy_config(&args);
+    }
+    let configured = vjoy_configured_devices();
+    let list = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+    if ids.iter().all(|r| configured.contains(r)) {
+        let _ = std::fs::remove_file(&f);
+        log.push(trf!("vJoy {list} recreated", "vJoy {list} recréé"));
+        Ok(log.join("\n"))
+    } else {
+        Err(trf!("vJoy {list}: not all recreated", "vJoy {list} : pas tous recréés"))
+    }
+}
+
+/// [`restore_our_vjoy_now`] sans bloquer l'interface.
 pub fn restore_our_vjoy() {
-    std::thread::spawn(|| {
-        let _g = VJOY_SESSION.lock().unwrap_or_else(|e| e.into_inner());
-        let f = vjoy_hidden_file();
-        let Ok(text) = std::fs::read_to_string(&f) else { return };
-        if text.split_whitespace().any(|w| w == "disabled") {
-            match crate::vjoypkg::set_enabled(true) {
-                Ok(_) => crate::journal::push(trf!("vJoy device enabled again", "Périphérique vJoy réactivé")),
-                Err(e) => crate::journal::push(trf!("vJoy device not enabled again: {e}", "Périphérique vJoy non réactivé : {e}")),
-            }
-            std::thread::sleep(std::time::Duration::from_secs(2));
-        }
-        let ids: Vec<u32> = text.split_whitespace().filter_map(|n| n.parse().ok()).collect();
-        for rid in &ids {
-            let args: Vec<String> = vjoy_args(*rid).split_whitespace().map(String::from).collect();
-            run_vjoy_config(&args);
-        }
-        let configured = vjoy_configured_devices();
-        let missing: Vec<u32> = ids.iter().copied().filter(|r| !configured.contains(r)).collect();
-        let list = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
-        if missing.is_empty() {
-            let _ = std::fs::remove_file(&f);
-            crate::journal::push(trf!("vJoy {list} recreated", "vJoy {list} recréé"));
-        } else {
-            crate::journal::push(trf!("vJoy {list}: not all recreated, will retry", "vJoy {list} : pas tous recréés, nouvel essai plus tard"));
-        }
+    std::thread::spawn(|| match restore_our_vjoy_now() {
+        Ok(m) if !m.is_empty() => crate::journal::push(m),
+        Ok(_) => {}
+        Err(e) => crate::journal::push(e),
     });
+}
+
+/// Mode vJoy sans droits administrateur : remise de vJoy par l'application relancée en
+/// administrateur (une demande de droits).
+pub fn restore_our_vjoy_elevated() -> Result<String, String> {
+    run_self_elevated("--restore-vjoy")
 }
 
 /// Désinstallation de vJoy (application en administrateur, `--uninstall-vjoy`) : on retire

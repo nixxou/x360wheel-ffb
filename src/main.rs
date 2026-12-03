@@ -45,6 +45,7 @@ fn run_cli(arg: &str) -> Option<i32> {
         "--uninstall-vjoy" => setup::uninstall_vjoy_elevated(false),
         "--uninstall-vjoy-all" => setup::uninstall_vjoy_elevated(true),
         "--install-vigem" => vigempkg::install(),
+        "--restore-vjoy" => setup::restore_our_vjoy_now(),
         "--uninstall-vigem" => vigempkg::uninstall(),
         _ => return None,
     };
@@ -69,13 +70,19 @@ fn main() -> eframe::Result<()> {
     journal::init();
     journal::push(format!("x360wheel-ffb {}", env!("CARGO_PKG_VERSION")));
     if system::is_elevated() {
-        // Pilote G920 resté inscrit après un plantage : réglages d'origine restaurés, et nos
-        // vJoy retirés pour la session recréés.
+        // Pilote G920 resté inscrit après un plantage : réglages d'origine restaurés.
         oemreg::end();
-        setup::restore_our_vjoy();
     }
     let (config, load_error) = config::Config::load();
     i18n::set(config.language);
+    if system::is_elevated() {
+        match config.active().virtual_device {
+            // Retour en mode vJoy après des sessions G920 : vJoy remis.
+            gamedev::Kind::Vjoy => setup::restore_our_vjoy(),
+            // Mode G920 : vJoy retiré dès le lancement, même sans démarrer le pont.
+            gamedev::Kind::G920 => setup::hide_our_vjoy(),
+        }
+    }
     let engine = engine::Engine::new(config.active());
     if config.autostart {
         // En cas d'échec, l'erreur est affichée et l'onglet Diagnostic explique quoi faire.
