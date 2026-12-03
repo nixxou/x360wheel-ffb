@@ -1062,6 +1062,14 @@ impl App {
                 ui.add(egui::Slider::new(&mut s.steering_gamma, 0.3..=4.0).text(tr!("sensitivity curve", "courbe de sensibilité")))
                     .on_hover_text(tr!("1 = linear. Above 1: softer around the center.", "1 = linéaire. Au-dessus de 1 : plus doux au centre."));
                 ui.add(egui::Slider::new(&mut s.steering_deadzone, 0.0..=0.2).text(tr!("center dead zone", "zone morte au centre")));
+                ui.add(egui::Slider::new(&mut s.center_soften, 0.0..=1.0).text(tr!("center softening", "adoucissement du centre")))
+                    .on_hover_text(tr!(
+                        "Less sensitive around the center only: 50 % = half the steering sent to the game at the exact center, back to normal smoothly at the edge of the zone below. Full lock is unchanged. 0 = off.",
+                        "Moins sensible seulement autour du centre : 50 % = deux fois moins d'angle envoyé au jeu au centre exact, retour progressif à la normale au bord de la zone ci-dessous. Le braquage complet ne change pas. 0 = désactivé."
+                    ));
+                let half = (s.rotation / 2.0).max(1.0);
+                ui.add_enabled(s.center_soften > 0.0, egui::Slider::new(&mut s.center_soften_deg, 1.0..=half).suffix("°").text(tr!("zone each side", "zone de chaque côté")))
+                    .on_hover_text(tr!("Wheel angle on each side of the center where the softening applies.", "Angle du volant, de chaque côté du centre, sur lequel l'adoucissement agit."));
                 steering_preview(ui, s, wheel_x);
             });
             // Le G920 virtuel garde les pédales et les boutons d'un vrai G920, la manette XInput

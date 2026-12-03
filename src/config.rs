@@ -142,6 +142,10 @@ pub struct Settings {
     pub steering_gamma: f32,
     /// Zone morte au centre, fraction de la course (0 à 0,2).
     pub steering_deadzone: f32,
+    /// Adoucissement du centre : réduction de la sensibilité au centre exact (0 à 1)…
+    pub center_soften: f32,
+    /// …sur cette étendue de chaque côté, en degrés de volant (au-delà : inchangé).
+    pub center_soften_deg: f32,
     /// Quand le jeu suppose une rotation plus grande : rapport réel au centre, puis rapport
     /// qui s'accélère pour atteindre quand même le braquage complet en butée.
     pub full_lock: bool,
@@ -196,6 +200,8 @@ impl Default for Settings {
             game_rotation: 270.0,
             steering_gamma: 1.0,
             steering_deadzone: 0.0,
+            center_soften: 0.0,
+            center_soften_deg: 30.0,
             full_lock: true,
             full_lock_exponent: 3.0,
             pedal_mode: PedalMode::Separate,
@@ -220,7 +226,8 @@ impl Settings {
     pub fn map_steering(&self, x: f32) -> f32 {
         let x = x.clamp(-1.0, 1.0);
         let dz = self.steering_deadzone;
-        let mut a = if x.abs() < dz { 0.0 } else { (x.abs() - dz) / (1.0 - dz) };
+        let soft = self.soften_center(x.abs());
+        let mut a = if soft < dz { 0.0 } else { (soft - dz) / (1.0 - dz) };
         a = a.powf(self.steering_gamma);
         let r = self.center_ratio();
         a = if self.full_lock && r < 1.0 {
@@ -230,6 +237,21 @@ impl Settings {
             a * r
         };
         x.signum() * a.min(1.0)
+    }
+
+    /// Adoucissement du centre sur `a` = |angle| (0 à 1, 1 = butée). Dans la zone de largeur `w`,
+    /// on retire `force × w × t(1−t)²` (t = a / w) : pente `1 − force` au centre, rejoint la
+    /// réponse normale sans cassure au bord de la zone (même valeur, même pente), toujours
+    /// croissante ; au-delà, rien ne change, le braquage complet reste intact.
+    pub fn soften_center(&self, a: f32) -> f32 {
+        let half = (self.rotation / 2.0).max(1.0);
+        let w = (self.center_soften_deg / half).clamp(0.0, 1.0);
+        let s = self.center_soften.clamp(0.0, 1.0);
+        if w <= 0.0 || s <= 0.0 || a >= w {
+            return a;
+        }
+        let t = a / w;
+        a - s * w * t * (1.0 - t) * (1.0 - t)
     }
 
     /// Ramène chaque valeur dans sa plage (fichier modifié à la main, profil ancien).
@@ -260,6 +282,8 @@ impl Settings {
         self.game_rotation = self.game_rotation.clamp(90.0, 1080.0);
         self.steering_gamma = self.steering_gamma.clamp(0.3, 4.0);
         self.steering_deadzone = self.steering_deadzone.clamp(0.0, 0.2);
+        self.center_soften = self.center_soften.clamp(0.0, 1.0);
+        self.center_soften_deg = self.center_soften_deg.clamp(1.0, 540.0);
         self.full_lock_exponent = self.full_lock_exponent.clamp(2.0, 6.0);
         self.pedal_deadzone = self.pedal_deadzone.clamp(0.0, 0.3);
         self
@@ -356,6 +380,35 @@ mod tests {
         assert!((fixed.map_steering(1.0) - 0.3).abs() < 1e-6);
         let plain = Settings::default();
         assert!((plain.map_steering(0.5) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn center_softening_is_local_smooth_and_monotonic() {
+        // 270° : demi-course 135°, zone de 27° = 0,2 de la demi-course ; force 50 %.
+        let s = Settings { center_soften: 0.5, center_soften_deg: 27.0, ..Default::default() };
+        // Pente au centre : 1 − force.
+        assert!((s.soften_center(0.001) / 0.001 - 0.5).abs() < 0.01);
+        // Hors de la zone : inchangé ; braquage complet intact.
+        assert_eq!(s.soften_center(0.5), 0.5);
+        assert!((s.map_steering(1.0) - 1.0).abs() < 1e-6);
+        // Continu au bord de la zone, et toujours croissant.
+        assert!((s.soften_center(0.1999) - 0.1999).abs() < 1e-4);
+        let mut prev = 0.0;
+        for i in 1..=1000 {
+            let v = s.soften_center(i as f32 / 1000.0);
+            assert!(v > prev, "croissante à {i}");
+            prev = v;
+        }
+        // Force maximale : toujours croissante (pente nulle au centre seulement).
+        let max = Settings { center_soften: 1.0, ..s.clone() };
+        let mut prev = 0.0;
+        for i in 1..=1000 {
+            let v = max.soften_center(i as f32 / 1000.0);
+            assert!(v >= prev);
+            prev = v;
+        }
+        // Désactivé par défaut.
+        assert_eq!(Settings::default().soften_center(0.05), 0.05);
     }
 
     #[test]
