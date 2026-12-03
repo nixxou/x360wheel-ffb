@@ -67,6 +67,11 @@ pub struct Overview {
     pub kind: crate::gamedev::Kind,
     pub g920: G920State,
     pub g920_text: String,
+    /// Prérequis du G920 virtuel, vérifiés un par un pour l'affichage.
+    pub winuhid_built: bool,
+    pub winuhid_installed: bool,
+    pub admin: bool,
+    pub test_signing: bool,
     pub receiver: ReceiverState,
     pub receiver_text: String,
     pub vjoy: VjoyState,
@@ -135,6 +140,16 @@ fn g920_status() -> (G920State, String) {
         return (
             G920State::NotBuilt,
             tr!("WinUHid.dll not found: build it with tools/build-winuhid.ps1.", "WinUHid.dll introuvable : compilez-la avec tools/build-winuhid.ps1.").to_string(),
+        );
+    }
+    if winuhid_installed() && !crate::system::is_elevated() {
+        return (
+            G920State::NeedsAdmin,
+            tr!(
+                "WinUHid is installed, but the application is not running as administrator: restart it as administrator.",
+                "WinUHid est installé, mais l'application ne tourne pas en administrateur : relancez-la en administrateur."
+            )
+            .to_string(),
         );
     }
     match crate::winuhid::driver_version() {
@@ -316,5 +331,13 @@ pub fn run(receiver_in_use: bool, kind: crate::gamedev::Kind) -> Overview {
         "",
     ));
 
-    Overview { kind, g920, g920_text, receiver, receiver_text, vjoy, vjoy_text, vjoy1, vjoy1_text, details }
+    Overview {
+        kind,
+        g920,
+        g920_text,
+        winuhid_built: crate::winuhid::dll_candidates().iter().any(|p| p.exists()),
+        winuhid_installed: winuhid_installed(),
+        admin: crate::system::is_elevated(),
+        test_signing: crate::system::test_signing_on(),
+        receiver, receiver_text, vjoy, vjoy_text, vjoy1, vjoy1_text, details }
 }

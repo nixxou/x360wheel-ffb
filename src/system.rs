@@ -120,6 +120,38 @@ pub fn verify_signature(path: &Path, signer: &str) -> Result<String, String> {
     Ok(subject.to_string())
 }
 
+/// L'application tourne-t-elle avec les droits administrateur (jeton élevé) ?
+pub fn is_elevated() -> bool {
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    // SAFETY: jeton du processus courant, fermé après lecture.
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut _ as *mut _,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        );
+        CloseHandle(token);
+        ok != 0 && elevation.TokenIsElevated != 0
+    }
+}
+
+/// Mode test de Windows (signature de test) actif au démarrage en cours ?
+pub fn test_signing_on() -> bool {
+    let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    hklm.open_subkey(r"SYSTEM\CurrentControlSet\Control")
+        .and_then(|k| k.get_value::<String, _>("SystemStartOptions"))
+        .is_ok_and(|o| o.to_ascii_uppercase().contains("TESTSIGNING"))
+}
+
 /// Relance l'application avec les droits administrateur (sans attendre). L'appelant doit
 /// ensuite libérer le récepteur et quitter.
 pub fn relaunch_elevated() -> Result<(), String> {

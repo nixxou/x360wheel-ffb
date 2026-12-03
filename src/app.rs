@@ -453,40 +453,39 @@ impl App {
             )).weak());
             ui.add_space(4.0);
             ui.columns(2, |cols| {
+                // « En jeu » : ce que l'option change pendant qu'on joue.
+                // « À avoir sur ce PC » : prérequis, vérifiés en direct.
                 let options = [
                     (
                         Kind::Vjoy,
                         tr!("vJoy — simple", "vJoy — simple"),
                         tr!("Recommended to start.", "Conseillé pour commencer."),
-                        [
-                            tr!("✔ Signed driver: installs like any program", "✔ Pilote signé : s'installe comme un programme"),
-                            tr!("✔ No administrator rights to play", "✔ Pas de droits administrateur pour jouer"),
-                            tr!("✔ Works with most DirectInput games", "✔ Marche avec la plupart des jeux DirectInput"),
-                            tr!("✖ Seen as an unknown wheel: some recent games ignore it or need manual binding", "✖ Vu comme un volant inconnu : certains jeux récents l'ignorent ou demandent de tout attribuer"),
+                        vec![
+                            (true, tr!("Works with most DirectInput games", "Marche avec la plupart des jeux DirectInput")),
+                            (true, tr!("Lightweight, nothing to keep open as administrator", "Léger, rien à garder ouvert en administrateur")),
+                            (false, tr!("Seen as an unknown wheel: some recent games ignore it or need every control bound by hand", "Vu comme un volant inconnu : certains jeux récents l'ignorent ou demandent d'attribuer chaque commande à la main")),
+                            (false, tr!("Games don't know its rotation: set it in their options", "Les jeux ne connaissent pas sa rotation : réglez-la dans leurs options")),
                         ],
-                        if vjoy_ready { tr!("Ready", "Prêt") } else { tr!("To install (vJoy 2.2.2, then vJoy 1)", "À installer (vJoy 2.2.2, puis vJoy 1)") },
+                        vec![
+                            (ov.vjoy == VjoyState::Ready, tr!("vJoy 2.2.2 installed", "vJoy 2.2.2 installé")),
+                            (ov.vjoy1 == Vjoy1State::Ready, tr!("vJoy device 1 configured", "Périphérique vJoy 1 configuré")),
+                        ],
                         vjoy_ready,
                     ),
                     (
                         Kind::G920,
                         tr!("Virtual Logitech G920 — advanced", "Logitech G920 virtuel — avancé"),
                         tr!("For games that only know retail wheels.", "Pour les jeux qui ne connaissent que les volants du commerce."),
-                        [
-                            tr!("✔ Recognized as a Logitech G920: games load their G920 profile", "✔ Reconnu comme un Logitech G920 : les jeux chargent leur profil G920"),
-                            tr!("✔ Announces the real 270° rotation to games that ask", "✔ Annonce la vraie rotation de 270° aux jeux qui la demandent"),
-                            tr!("✖ WinUHid driver: Windows test signing needed while installing it", "✖ Pilote WinUHid : mode test de Windows nécessaire pendant son installation"),
-                            tr!("✖ The application must run as administrator", "✖ L'application doit tourner en administrateur"),
+                        vec![
+                            (true, tr!("Recognized as a Logitech G920: games load their G920 profile", "Reconnu comme un Logitech G920 : les jeux chargent leur profil G920")),
+                            (true, tr!("Announces the real 270° rotation to games that ask", "Annonce la vraie rotation de 270° aux jeux qui la demandent")),
+                            (false, tr!("Newer, still being tested", "Plus récent, encore en test")),
                         ],
-                        match ov.g920 {
-                            G920State::Ready => tr!("Ready", "Prêt"),
-                            G920State::NeedsAdmin => tr!("Installed: restart as administrator", "Installé : relancer en administrateur"),
-                            G920State::NotInstalled => tr!("To install (WinUHid driver)", "À installer (pilote WinUHid)"),
-                            G920State::NotBuilt => tr!("Driver not built (tools/build-winuhid.ps1)", "Pilote non compilé (tools/build-winuhid.ps1)"),
-                        },
+                        g920_requirements(ov),
                         g920_ready,
                     ),
                 ];
-                for (col, (kind, title, tagline, points, status, ready)) in cols.iter_mut().zip(options) {
+                for (col, (kind, title, tagline, in_game, needs, ready)) in cols.iter_mut().zip(options) {
                     let selected = ov.kind == kind;
                     let mut frame = egui::Frame::group(col.style());
                     if selected {
@@ -496,12 +495,23 @@ impl App {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new(title).size(16.0).strong());
                         ui.label(RichText::new(tagline).italics());
-                        ui.add_space(4.0);
-                        for p in points {
-                            ui.label(p);
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(tr!("In game", "En jeu")).strong());
+                        for (good, text) in in_game {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(if good { "+" } else { "−" }).strong().color(if good { GREEN } else { ORANGE }));
+                                ui.label(text);
+                            });
                         }
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(tr!("Needed on this PC", "À avoir sur ce PC")).strong());
+                        requirement_list(ui, &needs);
                         ui.add_space(4.0);
-                        ui.label(RichText::new(status).color(if ready { GREEN } else { ORANGE }).strong());
+                        ui.label(
+                            RichText::new(if ready { tr!("Ready", "Prêt") } else { tr!("Not ready yet", "Pas encore prêt") })
+                                .color(if ready { GREEN } else { ORANGE })
+                                .strong(),
+                        );
                         ui.add_space(4.0);
                         if selected {
                             ui.label(RichText::new(tr!("✔ Chosen", "✔ Choisi")).color(BLUE).strong());
@@ -534,6 +544,7 @@ impl App {
                 "Games see a Logitech G920 (046D:C262) with force feedback. Needs the WinUHid driver, Windows test signing during its installation, and the application running as administrator. To go back to vJoy: Settings → Device seen by games.",
                 "Les jeux voient un Logitech G920 (046D:C262) avec retour de force. Il faut le pilote WinUHid, le mode test de Windows pendant son installation, et l'application lancée en administrateur. Pour revenir à vJoy : Réglages → Périphérique vu par les jeux."
             )).weak());
+            requirement_list(ui, &g920_requirements(ov));
             ui.horizontal(|ui| {
                 if ov.g920 == G920State::NotInstalled
                     && ui.add_enabled(!busy, egui::Button::new(RichText::new(Action::InstallWinUhid.label()).strong())).clicked()
@@ -1147,6 +1158,32 @@ fn centered_bar(ui: &mut egui::Ui, value: f32, width: f32, color: Color32) {
     let bar = egui::Rect::from_min_max(egui::pos2(mid.min(x), rect.top()), egui::pos2(mid.max(x), rect.bottom()));
     p.rect_filled(bar, 2.0, color);
     p.line_segment([egui::pos2(mid, rect.top()), egui::pos2(mid, rect.bottom())], Stroke::new(1.0, ui.visuals().weak_text_color()));
+}
+
+/// Prérequis du G920 virtuel, dans l'ordre où les remplir.
+fn g920_requirements(ov: &Overview) -> Vec<(bool, &'static str)> {
+    let mut v = Vec::new();
+    if !ov.winuhid_built {
+        v.push((false, tr!("WinUHid driver built (tools/build-winuhid.ps1)", "Pilote WinUHid compilé (tools/build-winuhid.ps1)")));
+    }
+    if ov.winuhid_installed {
+        v.push((true, tr!("WinUHid driver installed", "Pilote WinUHid installé")));
+    } else {
+        v.push((ov.test_signing, tr!("Windows test mode on (only to install the driver)", "Mode test de Windows actif (seulement pour installer le pilote)")));
+        v.push((false, tr!("WinUHid driver installed", "Pilote WinUHid installé")));
+    }
+    v.push((ov.admin, tr!("This application running as administrator", "Cette application lancée en administrateur")));
+    v
+}
+
+/// Liste de prérequis : ✔ vert si rempli, ○ orange sinon.
+fn requirement_list(ui: &mut egui::Ui, items: &[(bool, &str)]) {
+    for (ok, text) in items {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(if *ok { "✔" } else { "○" }).strong().color(if *ok { GREEN } else { ORANGE }));
+            ui.label(*text);
+        });
+    }
 }
 
 impl eframe::App for App {
