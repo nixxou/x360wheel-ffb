@@ -38,8 +38,13 @@ pub fn install() -> Result<String, String> {
 }
 
 /// Active ou désactive le périphérique vJoy (tous les vJoy disparaissent tant qu'il est désactivé).
-pub fn set_enabled(enable: bool) -> Result<usize, String> {
+pub fn set_enabled(enable: bool) -> crate::rootdrv::Toggle {
     DRIVER.set_enabled(enable)
+}
+
+/// Le périphérique vJoy est désactivé (None : absent).
+pub fn is_disabled() -> Option<bool> {
+    DRIVER.is_disabled()
 }
 
 /// Retire les périphériques vJoy et supprime le pilote du magasin de pilotes.

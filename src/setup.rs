@@ -412,96 +412,111 @@ fn run_vjoy_config(args: &[String]) -> i32 {
         .unwrap_or(-1)
 }
 
-/// Mode G920 (application en administrateur) : nos périphériques vJoy (11 à 14) sont retirés le
-/// temps de la session, pour qu'un jeu ne choisisse pas un « volant vJoy » immobile, ni ne lui
-/// envoie ses effets. Les numéros retirés sont notés pour être recréés, même après un plantage.
-/// vJoy 1 à 10 ne sont pas touchés (autres logiciels).
+/// Sortie vJoy désactivée (application en administrateur) : le périphérique vJoy est désactivé,
+/// pour qu'un jeu ne choisisse pas un « volant vJoy » immobile, ni ne lui envoie ses effets. La
+/// configuration de vJoy 11 à 14 n'est pas touchée (la supprimer relance le pilote vJoy).
+/// Désactivation polie : si vJoy est ouvert par un programme, rien ne change et on réessaie plus
+/// tard ([`hide_our_vjoy`] est rappelé régulièrement). Si d'autres logiciels ont leurs propres
+/// vJoy (1 à 10), on n'y touche pas.
 pub fn hide_our_vjoy() {
     std::thread::spawn(hide_our_vjoy_now);
 }
 
+/// Refus déjà signalé (vJoy ouvert, ou utilisé par d'autres logiciels) : pas de répétition.
+static VJOY_HIDE_REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// [`hide_our_vjoy`] en attendant la fin.
 pub fn hide_our_vjoy_now() {
-    {
-        let _g = VJOY_SESSION.lock().unwrap_or_else(|e| e.into_inner());
-        let f = vjoy_hidden_file();
-        let note = std::fs::read_to_string(&f).unwrap_or_default();
-        let mut noted: Vec<u32> = note.split_whitespace().filter_map(|n| n.parse().ok()).collect();
-        let was_disabled = note.split_whitespace().any(|w| w == "disabled");
-        let ours: Vec<u32> = vjoy_configured_devices().into_iter().filter(|r| crate::vjoy::slot_for_device(*r).is_some()).collect();
-        if !ours.is_empty() {
-            for r in &ours {
-                if !noted.contains(r) {
-                    noted.push(*r);
-                }
+    use crate::rootdrv::Toggle;
+    use std::sync::atomic::Ordering;
+    let _g = VJOY_SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let f = vjoy_hidden_file();
+    let note = std::fs::read_to_string(&f).unwrap_or_default();
+    match crate::vjoypkg::is_disabled() {
+        None => return, // pas de vJoy
+        Some(true) => {
+            // Déjà désactivé (par nous ou avant) : noté pour le réactiver avec la sortie vJoy.
+            if !note.split_whitespace().any(|w| w == "disabled") {
+                let _ = std::fs::write(&f, format!("{note} disabled").trim());
             }
-            let _ = std::fs::create_dir_all(f.parent().unwrap_or(std::path::Path::new(".")));
-            if std::fs::write(&f, noted.iter().map(u32::to_string).collect::<Vec<_>>().join(" ")).is_err() {
-                return; // sans note, on ne retire rien : on ne saurait pas les recréer
-            }
-            let mut args = vec!["-d".to_string()];
-            args.extend(ours.iter().map(u32::to_string));
-            let code = run_vjoy_config(&args);
-            let list = ours.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+            return;
+        }
+        Some(false) => {}
+    }
+    let others: Vec<u32> = vjoy_configured_devices().into_iter().filter(|r| crate::vjoy::slot_for_device(*r).is_none()).collect();
+    if !others.is_empty() {
+        if !VJOY_HIDE_REPORTED.swap(true, Ordering::Relaxed) {
+            let list = others.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
             crate::journal::push(trf!(
-                "G920 mode: vJoy {list} removed for the session (code {code})",
-                "Mode G920 : vJoy {list} retiré pour la session (code {code})"
+                "vJoy left visible: vJoy {list} belongs to other software",
+                "vJoy laissé visible : vJoy {list} sert à d'autres logiciels"
             ));
         }
-        if noted.is_empty() {
-            return; // rien de nous n'a été retiré : on ne touche pas au périphérique vJoy
+        return;
+    }
+    match crate::vjoypkg::set_enabled(false) {
+        Toggle::Done(n) if n > 0 => {
+            let _ = std::fs::create_dir_all(f.parent().unwrap_or(std::path::Path::new(".")));
+            let _ = std::fs::write(&f, format!("{note} disabled").trim());
+            VJOY_HIDE_REPORTED.store(false, Ordering::Relaxed);
+            crate::journal::push(trf!("vJoy output off: vJoy device disabled", "Sortie vJoy désactivée : périphérique vJoy désactivé"));
         }
-        // Sans aucun vJoy configuré, le pilote garde un « vJoy Device » qui apparaît et disparaît
-        // en boucle dans joy.cpl (mesuré) : on le désactive, s'il ne sert à personne d'autre.
-        // Vérifié à chaque fois : il a pu être réactivé entre-temps.
-        if vjoy_configured_devices().is_empty() {
-            match crate::vjoypkg::set_enabled(false) {
-                Ok(n) if n > 0 => {
-                    let _ = std::fs::write(&f, format!("{} disabled", noted.iter().map(u32::to_string).collect::<Vec<_>>().join(" ")));
-                    if !was_disabled {
-                        crate::journal::push(trf!("G920 mode: vJoy device disabled for the session", "Mode G920 : périphérique vJoy désactivé pour la session"));
-                    }
-                }
-                Ok(_) => {}
-                Err(e) => crate::journal::push(trf!("vJoy device not disabled: {e}", "Périphérique vJoy non désactivé : {e}")),
+        Toggle::Done(_) => {}
+        Toggle::InUse => {
+            if !VJOY_HIDE_REPORTED.swap(true, Ordering::Relaxed) {
+                crate::journal::push(trf!(
+                    "vJoy is open in a program (game, joy.cpl, Xbox service…): left as is, retried every 15 s",
+                    "vJoy est ouvert par un programme (jeu, joy.cpl, service Xbox…) : laissé tel quel, nouvel essai toutes les 15 s"
+                ));
+            }
+        }
+        Toggle::Failed(e) => {
+            if !VJOY_HIDE_REPORTED.swap(true, Ordering::Relaxed) {
+                crate::journal::push(trf!("vJoy device not disabled: {e}", "Périphérique vJoy non désactivé : {e}"));
             }
         }
     }
 }
 
-/// Des vJoy ont été retirés par une session G920 et pas encore remis.
+/// vJoy désactivé ou retiré par nous et pas encore remis.
 pub fn vjoy_hidden() -> bool {
     vjoy_hidden_file().exists()
 }
 
-/// Remet vJoy tel qu'avant la première session G920 : périphérique réactivé, vJoy 11 à 14
-/// recréés. Seulement en repassant en mode vJoy (pas à chaque arrêt du pont : en mode G920, vJoy
-/// reste retiré). Application en administrateur ; attend la fin.
+/// Sortie vJoy réactivée : périphérique vJoy réactivé (jamais de redémarrage), et vJoy 11 à 14
+/// recréés s'ils avaient été supprimés par une ancienne version. Application en administrateur ;
+/// attend la fin.
 pub fn restore_our_vjoy_now() -> Result<String, String> {
+    use crate::rootdrv::Toggle;
     let _g = VJOY_SESSION.lock().unwrap_or_else(|e| e.into_inner());
     let f = vjoy_hidden_file();
     let Ok(text) = std::fs::read_to_string(&f) else { return Ok(String::new()) };
     let mut log = Vec::new();
-    if text.split_whitespace().any(|w| w == "disabled") {
+    if text.split_whitespace().any(|w| w == "disabled") || crate::vjoypkg::is_disabled() == Some(true) {
         match crate::vjoypkg::set_enabled(true) {
-            Ok(_) => log.push(tr!("vJoy device enabled again", "Périphérique vJoy réactivé").to_string()),
-            Err(e) => return Err(trf!("vJoy device not enabled again: {e}", "Périphérique vJoy non réactivé : {e}")),
+            Toggle::Done(_) => log.push(tr!("vJoy device enabled again", "Périphérique vJoy réactivé").to_string()),
+            Toggle::InUse => {}
+            Toggle::Failed(e) => return Err(trf!("vJoy device not enabled again: {e}", "Périphérique vJoy non réactivé : {e}")),
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
     }
     let ids: Vec<u32> = text.split_whitespace().filter_map(|n| n.parse().ok()).collect();
-    for rid in &ids {
+    let configured = vjoy_configured_devices();
+    let missing: Vec<u32> = ids.iter().copied().filter(|r| !configured.contains(r)).collect();
+    for rid in &missing {
         let args: Vec<String> = vjoy_args(*rid).split_whitespace().map(String::from).collect();
         run_vjoy_config(&args);
     }
     let configured = vjoy_configured_devices();
-    let list = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
     if ids.iter().all(|r| configured.contains(r)) {
         let _ = std::fs::remove_file(&f);
-        log.push(trf!("vJoy {list} recreated", "vJoy {list} recréé"));
+        if !missing.is_empty() {
+            let list = missing.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+            log.push(trf!("vJoy {list} recreated", "vJoy {list} recréé"));
+        }
         Ok(log.join("\n"))
     } else {
-        Err(trf!("vJoy {list}: not all recreated", "vJoy {list} : pas tous recréés"))
+        Err(tr!("vJoy devices not all recreated", "périphériques vJoy pas tous recréés").to_string())
     }
 }
 

@@ -141,6 +141,8 @@ pub struct Engine {
     oem: Mutex<Option<crate::oem::Host>>,
     oem_registered: AtomicBool,
     oem_last_pin: Mutex<Option<Instant>>,
+    /// Dernier essai de désactivation de vJoy (sortie vJoy désactivée, vJoy ouvert ailleurs).
+    vjoy_last_hide: Mutex<Option<Instant>>,
     t0: Instant,
     pub last_error: Mutex<Option<String>>,
 }
@@ -160,6 +162,7 @@ impl Engine {
             oem: Mutex::new(None),
             oem_registered: AtomicBool::new(false),
             oem_last_pin: Mutex::new(None),
+            vjoy_last_hide: Mutex::new(None),
             t0: Instant::now(),
             last_error: Mutex::new(None),
         })
@@ -623,6 +626,14 @@ impl Engine {
             let now = Instant::now();
             let settings = self.settings.lock().unwrap().clone();
             self.poll_oem(settings.oem_auto_start, now);
+            if !settings.outputs.vjoy && crate::system::is_elevated() {
+                // vJoy à désactiver : réessayé toutes les 15 s s'il était ouvert ailleurs.
+                let mut last = self.vjoy_last_hide.lock().unwrap();
+                if last.is_none_or(|l| now - l >= Duration::from_secs(15)) {
+                    *last = Some(now);
+                    crate::setup::hide_our_vjoy();
+                }
+            }
             for slot in 0..SLOTS {
                 let mut out = Vec::new();
                 {
