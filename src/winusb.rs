@@ -150,6 +150,31 @@ pub fn install(dry_run: bool) -> Result<String, String> {
         if DiInstallDevice(std::ptr::null_mut(), set.0, &dev, &drv, DIIDFLAG_NOFINISHINSTALLUI, &mut reboot) == 0 {
             return Err(format!("{}\n{}", last_error("DiInstallDevice"), log.join("\n")));
         }
+        // L'ancien pilote Xbox reste chargé tant que le récepteur n'a pas redémarré : on le
+        // redémarre (comme « devcon restart ») pour éviter un débranchement ou un redémarrage.
+        if reboot != 0 {
+            let params = SP_PROPCHANGE_PARAMS {
+                ClassInstallHeader: SP_CLASSINSTALL_HEADER {
+                    cbSize: std::mem::size_of::<SP_CLASSINSTALL_HEADER>() as u32,
+                    InstallFunction: DIF_PROPERTYCHANGE,
+                },
+                StateChange: DICS_PROPCHANGE,
+                Scope: DICS_FLAG_GLOBAL,
+                HwProfile: 0,
+            };
+            let restarted = SetupDiSetClassInstallParamsW(set.0, &dev, &params.ClassInstallHeader, std::mem::size_of::<SP_PROPCHANGE_PARAMS>() as u32) != 0
+                && SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set.0, &dev) != 0;
+            if restarted {
+                log.push(tr!("receiver restarted", "récepteur redémarré").to_string());
+                reboot = 0;
+            } else {
+                log.push(trf!(
+                    "receiver not restarted ({}): unplug it and plug it back in",
+                    "récepteur non redémarré ({}) : débranchez-le puis rebranchez-le",
+                    std::io::Error::last_os_error()
+                ));
+            }
+        }
         log.push(if reboot != 0 {
             tr!("WinUSB installed. Windows asks for a restart.", "WinUSB installé. Windows demande un redémarrage.")
         } else {
