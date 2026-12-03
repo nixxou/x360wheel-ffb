@@ -51,9 +51,12 @@ sans réponse, le rapport variable de l'application reste la solution.
 1. **Choix du périphérique dans le code** : interface commune « périphérique de jeu » (état des
    commandes, réception des effets) ; vJoy en est la première implémentation. Réglage
    `virtual_device` (vJoy par défaut).
-2. **WinUHid** : compiler le pilote et la DLL, ou réutiliser une version publiée si une apparaît ;
-   installation et désinstallation depuis la page d'accueil (mode test activé le temps de
-   l'installation, puis désactivé ; Secure Boot doit être désactivé pendant l'installation).
+2. **WinUHid** : compiler le pilote et la DLL — **fait** : sous-module `third_party/WinUHid`
+   (commit `d6cebbe`), script `tools/build-winuhid.ps1`, fichiers dans `build/winuhid/`
+   (`WinUHidDriver.dll`, `.inf`, `.cat` signé par le certificat de test du WDK, `WinUHid.dll`).
+   Reste : installation et désinstallation depuis la page d'accueil (certificat de test ajouté
+   aux autorités de confiance de la machine, mode test activé le temps de l'installation, puis
+   désactivé ; Secure Boot doit être désactivé pendant l'installation).
 3. **Descripteur** : commandes d'un G920 (direction 16 bits, pédales, boutons, croix) + collection
    PID calquée sur celle de vJoy (types d'effets : constante, rampe, périodiques, conditions).
 4. **Décodage PID** dans l'application : rapports de sortie et « features » → les mêmes paquets
