@@ -11,7 +11,6 @@ use crate::vjoy::{self, Ffb};
 
 pub const MAX_EFFECTS: u8 = 40;
 
-pub const ID_INPUT: u8 = 0x01;
 pub const ID_STATE: u8 = 0x02;
 pub const ID_EFFECT: u8 = 0x01;
 pub const ID_ENVELOPE: u8 = 0x02;
@@ -23,33 +22,17 @@ pub const ID_OPERATION: u8 = 0x0a;
 pub const ID_BLOCK_FREE: u8 = 0x0b;
 pub const ID_CONTROL: u8 = 0x0c;
 pub const ID_GAIN: u8 = 0x0d;
-pub const ID_NEW_EFFECT: u8 = 0x11;
-pub const ID_BLOCK_LOAD: u8 = 0x12;
-pub const ID_POOL: u8 = 0x13;
+// Les rapports 0x11 et 0x12 sont pris par l'interface HID++ du G920 : les « features » PID
+// utilisent 0x21 à 0x23 (Windows lit ces numéros dans le descripteur).
+pub const ID_NEW_EFFECT: u8 = 0x21;
+pub const ID_BLOCK_LOAD: u8 = 0x22;
+pub const ID_POOL: u8 = 0x23;
 
 const ME: u8 = MAX_EFFECTS;
 
-/// Descripteur HID complet. Rapport d'entrée 1 (11 octets après l'identifiant) :
-/// boutons 1-16, croix (4 bits + 4 de remplissage), X (direction), Y (accélérateur),
-/// Rz (frein), Slider (embrayage), axes signés 16 bits.
+/// Blocs PID, à placer dans la collection d'application du joystick (voir `g920.rs`).
 #[rustfmt::skip]
-pub const DESCRIPTOR: &[u8] = &[
-    0x05, 0x01,       // Usage Page (Generic Desktop)
-    0x09, 0x04,       // Usage (Joystick)
-    0xA1, 0x01,       // Collection (Application)
-      0xA1, 0x00,     //   Collection (Physical)
-        0x85, ID_INPUT,
-        0x05, 0x09, 0x19, 0x01, 0x29, 0x10, 0x15, 0x00, 0x25, 0x01,
-        0x75, 0x01, 0x95, 0x10, 0x81, 0x02,             // 16 boutons
-        0x05, 0x01, 0x09, 0x39, 0x15, 0x00, 0x25, 0x07, // Hat switch 0-7
-        0x35, 0x00, 0x46, 0x3B, 0x01, 0x65, 0x14,       // 0-315°, unité degrés
-        0x75, 0x04, 0x95, 0x01, 0x81, 0x42,             // Input (Var, Null state)
-        0x65, 0x00, 0x75, 0x04, 0x95, 0x01, 0x81, 0x03, // remplissage
-        0x09, 0x30, 0x09, 0x31, 0x09, 0x35, 0x09, 0x36, // X, Y, Rz, Slider
-        0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F,             // -32767..32767
-        0x36, 0x01, 0x80, 0x46, 0xFF, 0x7F,
-        0x75, 0x10, 0x95, 0x04, 0x81, 0x02,
-      0xC0,
+pub const PID_BLOCKS: &[u8] = &[
       // --- PID State Report (entrée) ---
       0x05, 0x0F, 0x09, 0x92, 0xA1, 0x02,
         0x85, ID_STATE,
@@ -200,21 +183,7 @@ pub const DESCRIPTOR: &[u8] = &[
         0x09, 0xA9, 0x09, 0xAA, 0x75, 0x01, 0x95, 0x02, 0x15, 0x00, 0x25, 0x01, 0x35, 0x00, 0x45, 0x01, 0xB1, 0x02,
         0x75, 0x06, 0x95, 0x01, 0xB1, 0x03,
       0xC0,
-    0xC0,
 ];
-
-/// Rapport d'entrée 1 : identifiant + 11 octets.
-pub fn input_report(buttons: u16, hat: Option<u8>, x: i16, y: i16, rz: i16, slider: i16) -> [u8; 12] {
-    let mut r = [0u8; 12];
-    r[0] = ID_INPUT;
-    r[1..3].copy_from_slice(&buttons.to_le_bytes());
-    r[3] = hat.map(|h| h & 0x07).unwrap_or(0x08); // hors plage = neutre (null state)
-    r[4..6].copy_from_slice(&x.to_le_bytes());
-    r[6..8].copy_from_slice(&y.to_le_bytes());
-    r[8..10].copy_from_slice(&rz.to_le_bytes());
-    r[10..12].copy_from_slice(&slider.to_le_bytes());
-    r
-}
 
 /// État du gestionnaire d'effets côté périphérique : allocation des index de blocs.
 #[derive(Debug)]
@@ -362,16 +331,15 @@ impl PidDevice {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    /// Vérifie l'équilibre des collections et la longueur des éléments du descripteur.
-    #[test]
-    fn descriptor_is_well_formed() {
+    /// Vérifie l'équilibre des collections et la longueur des éléments d'un descripteur.
+    pub fn assert_well_formed(desc: &[u8]) {
         let mut i = 0;
         let mut depth = 0i32;
-        while i < DESCRIPTOR.len() {
-            let prefix = DESCRIPTOR[i];
+        while i < desc.len() {
+            let prefix = desc[i];
             let size = match prefix & 0x03 {
                 3 => 4,
                 n => n as usize,
@@ -384,8 +352,13 @@ mod tests {
             assert!(depth >= 0, "fin de collection en trop à l'octet {i}");
             i += 1 + size;
         }
-        assert_eq!(i, DESCRIPTOR.len(), "dernier élément tronqué");
+        assert_eq!(i, desc.len(), "dernier élément tronqué");
         assert_eq!(depth, 0, "collection non fermée");
+    }
+
+    #[test]
+    fn pid_blocks_are_well_formed() {
+        assert_well_formed(PID_BLOCKS);
     }
 
     #[test]

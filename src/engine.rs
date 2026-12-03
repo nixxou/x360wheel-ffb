@@ -298,7 +298,7 @@ impl Engine {
                     engine.on_ffb(slot as u32 + 1, p);
                 }
             });
-            match gamedev::open(cfg.virtual_device, slot, sink) {
+            match gamedev::open(cfg.virtual_device, slot, sink, cfg.rotation.round() as u16) {
                 Ok(d) => {
                     s.device_status = d.description();
                     journal::push(crate::trf!("P{}: {}", "J{} : {}", slot + 1, s.device_status));
@@ -313,7 +313,14 @@ impl Engine {
         }
         let Some(dev) = &s.device else { return };
         let st = s.state;
-        let mut out = gamedev::Output { steering: cfg.map_steering(st.steering as f32 / 32768.0), ..Default::default() };
+        let dz = |v: u8| ((v as f32 / 255.0 - cfg.pedal_deadzone) / (1.0 - cfg.pedal_deadzone)).clamp(0.0, 1.0);
+        let mut out = gamedev::Output {
+            steering: cfg.map_steering(st.steering as f32 / 32768.0),
+            raw_buttons: st.buttons,
+            throttle: dz(st.throttle),
+            brake: dz(st.brake),
+            ..Default::default()
+        };
 
         let pedal = |v: u8| {
             let p = v as f32 / 255.0;

@@ -39,6 +39,23 @@ DLL COM (`IDirectInputEffectDriver`) enregistrée pour `VID_046D&PID_C262`, qui 
 du jeu et les transmet à l'application. C'est la voie de SteeringWheelEmulator. Plus lourd
 (C++ ou Rust COM, enregistrement registre, sessions).
 
+## Choix retenu (3 décembre 2026) : descripteur authentique + PID + HID++
+
+Sur accord de l'utilisateur pour adopter la licence non commerciale de SteeringWheelEmulator
+(voir `NOTICE.md`), `src/g920.rs` reprend leur descripteur HID authentique du G920 (relevé sur
+un vrai volant : 19 boutons, croix, X 16 bits, pédales 8 bits inversées Y/Z/Rz, deux
+collections HID++ 0xFF43 en rapports 0x11/0x12) et la logique de leur imitation HID++ 2.0
+(Root, FeatureSet, retour de force 0x8123), portée en Rust.
+
+- Les blocs PID de `src/pid.rs` sont insérés dans la collection joystick : sans pilote
+  Logitech installé, Windows les utilise pour les jeux DirectInput (voie A).
+- Les « features » PID passent en 0x21-0x23 pour ne pas entrer en conflit avec les rapports
+  HID++ 0x11/0x12.
+- Les requêtes HID++ reçoivent leur réponse en rapport d'entrée ; leurs effets sont traduits
+  en paquets `Ffb` (index 101-107) pour la même traduction vers le volant.
+- La plage de rotation HID++ (aperture) annonce toujours celle du vrai volant (270° par
+  défaut) : une demande de 900° est ignorée et le jeu relit 270°.
+
 ## Rotation annoncée
 
 Les jeux qui utilisent le SDK Logitech lisent et règlent la plage de rotation

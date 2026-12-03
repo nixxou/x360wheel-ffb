@@ -42,6 +42,11 @@ pub struct Output {
     pub buttons: [bool; 11],
     /// -1 neutre, 0 haut, 1 droite, 2 bas, 3 gauche.
     pub pov: i32,
+    /// Boutons bruts du volant (protocol::button), pour les périphériques à disposition fixe.
+    pub raw_buttons: u16,
+    /// Pédales 0 à 1 après zone morte, avant inversion et combinaison.
+    pub throttle: f32,
+    pub brake: f32,
 }
 
 pub trait GameDevice: Send {
@@ -75,24 +80,28 @@ impl GameDevice for VjoyDevice {
     }
 }
 
-/// G920 virtuel : périphérique WinUHid `046D:C262` avec retour de force PID.
+/// G920 virtuel : périphérique WinUHid `046D:C262` au descripteur authentique, avec retour
+/// de force PID (jeux DirectInput) et HID++ (applications qui pilotent un G920 directement).
 struct G920Device {
     dev: crate::winuhid::Device,
     slot: usize,
-    last: std::sync::Mutex<[u8; 12]>,
+    last: std::sync::Mutex<[u8; 10]>,
 }
 
-/// Révision matérielle annoncée (comme le projet SteeringWheelEmulator, une révision qui ne
-/// correspond à aucun G920 réel, pour que le filtre de G HUB ne s'attache pas au périphérique).
-const G920_VERSION: u16 = 0x9601;
-
 impl G920Device {
-    fn open(slot: usize, ffb: FfbSink) -> Result<G920Device, String> {
+    fn open(slot: usize, ffb: FfbSink, rotation: u16) -> Result<G920Device, String> {
         let mut pid = crate::pid::PidDevice::default();
+        let mut hidpp = crate::g920::Hidpp::new(rotation);
         let handler: crate::winuhid::Handler = Box::new(move |req| {
             use crate::winuhid::{Reply, Request};
             match req {
                 Request::Write(d) => {
+                    if let Some((reply, packets)) = hidpp.handle(d) {
+                        for p in packets {
+                            ffb(p);
+                        }
+                        return Reply::AckThenInput(reply);
+                    }
                     for p in pid.output(d) {
                         ffb(p);
                     }
@@ -106,31 +115,26 @@ impl G920Device {
             }
         });
         let instance = format!("x360wheel-ffb-P{}", slot + 1);
+        let descriptor = crate::g920::descriptor();
         let dev = crate::winuhid::Device::create(
             &crate::winuhid::Config {
-                vendor_id: 0x046D,
-                product_id: 0xC262,
-                version: G920_VERSION,
-                descriptor: crate::pid::DESCRIPTOR,
+                vendor_id: crate::g920::VENDOR_ID,
+                product_id: crate::g920::PRODUCT_ID,
+                version: crate::g920::VERSION,
+                descriptor: &descriptor,
                 instance_id: &instance,
             },
             handler,
         )?;
-        Ok(G920Device { dev, slot, last: std::sync::Mutex::new([0; 12]) })
+        Ok(G920Device { dev, slot, last: std::sync::Mutex::new([0; 10]) })
     }
 
-    fn report(o: &Output) -> [u8; 12] {
-        let mut buttons = 0u16;
-        for (i, pressed) in o.buttons.iter().enumerate() {
-            if *pressed {
-                buttons |= 1 << i;
-            }
-        }
+    fn report(o: &Output) -> [u8; 10] {
         // Croix 8 directions de la HID : 0 haut, 2 droite, 4 bas, 6 gauche.
         let hat = (o.pov >= 0).then_some((o.pov * 2) as u8);
-        let signed = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        let pedal = |v: f32| signed(v.clamp(0.0, 1.0) * 2.0 - 1.0);
-        crate::pid::input_report(buttons, hat, signed(o.steering), pedal(o.axis_y), pedal(o.axis_z), -32767)
+        // Disposition et inversion des pédales d'un vrai G920 : les réglages d'ordre des
+        // boutons et de pédales combinées ne s'appliquent pas à ce périphérique.
+        crate::g920::input_report(o.steering, o.throttle, o.brake, 0.0, crate::g920::buttons_from_wheel(o.raw_buttons), hat)
     }
 }
 
@@ -157,13 +161,13 @@ pub type FfbSink = std::sync::Arc<dyn Fn(vjoy::Ffb) + Send + Sync>;
 
 /// Ouvre le périphérique de jeu du volant `slot` (0 à 3). Pour vJoy, les effets arrivent par
 /// la fonction de rappel globale de vJoy ; pour le G920 virtuel, par `ffb`.
-pub fn open(kind: Kind, slot: usize, ffb: FfbSink) -> Result<Box<dyn GameDevice>, String> {
+pub fn open(kind: Kind, slot: usize, ffb: FfbSink, rotation: u16) -> Result<Box<dyn GameDevice>, String> {
     match kind {
         Kind::Vjoy => {
             let rid = slot as u32 + 1;
             let dev = vjoy::get().and_then(|vj| vjoy::Device::acquire(vj, rid))?;
             Ok(Box::new(VjoyDevice(dev)))
         }
-        Kind::G920 => Ok(Box::new(G920Device::open(slot, ffb)?)),
+        Kind::G920 => Ok(Box::new(G920Device::open(slot, ffb, rotation)?)),
     }
 }

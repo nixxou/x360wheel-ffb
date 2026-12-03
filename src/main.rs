@@ -6,6 +6,7 @@ mod config;
 mod diagnostics;
 mod engine;
 mod ffb;
+mod g920;
 mod gamedev;
 mod journal;
 mod pid;

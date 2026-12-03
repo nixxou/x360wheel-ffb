@@ -139,6 +139,8 @@ pub enum Request<'a> {
 pub enum Reply {
     Ack(bool),
     Data(Vec<u8>),
+    /// Écriture acceptée, et rapport d'entrée à envoyer en réponse (HID++).
+    AckThenInput(Vec<u8>),
 }
 
 pub type Handler = Box<dyn FnMut(Request) -> Reply + Send>;
@@ -178,12 +180,20 @@ unsafe extern "system" fn trampoline(ctx: *mut c_void, device: *mut c_void, even
             EVENT_WRITE_REPORT | EVENT_SET_FEATURE => {
                 let data = std::slice::from_raw_parts(data_ptr, len);
                 let req = if kind == EVENT_WRITE_REPORT { Request::Write(data) } else { Request::SetFeature(data) };
-                let ok = matches!(handler(req), Reply::Ack(true) | Reply::Data(_));
-                (ctx.api.complete_write)(device, event, ok as i32);
+                match handler(req) {
+                    Reply::AckThenInput(input) => {
+                        (ctx.api.complete_write)(device, event, 1);
+                        (ctx.api.submit)(device, input.as_ptr() as *const c_void, input.len() as u32);
+                    }
+                    r => {
+                        let ok = matches!(r, Reply::Ack(true) | Reply::Data(_));
+                        (ctx.api.complete_write)(device, event, ok as i32);
+                    }
+                }
             }
             EVENT_GET_FEATURE => match handler(Request::GetFeature(ev.report_id)) {
                 Reply::Data(d) => (ctx.api.complete_read)(device, event, d.as_ptr() as *const c_void, d.len() as u32),
-                Reply::Ack(_) => (ctx.api.complete_read)(device, event, std::ptr::null(), 0),
+                _ => (ctx.api.complete_read)(device, event, std::ptr::null(), 0),
             },
             _ => (ctx.api.complete_read)(device, event, std::ptr::null(), 0),
         }
