@@ -121,18 +121,37 @@ fn snapshot(hive: Hive, path: &str, wow32: bool) -> Tree {
 
 fn delete_tree(hive: Hive, path: &str, wow32: bool) {
     let (parent, leaf) = path.rsplit_once('\\').unwrap_or(("", path));
-    if let Ok(p) = root(hive).open_subkey_with_flags(parent, KEY_ALL_ACCESS | view(wow32)) {
+    if let Ok(p) = root(hive).open_subkey_with_flags(parent, KEY_READ | KEY_WRITE | view(wow32)) {
         let _ = p.delete_subkey_all(leaf);
     }
 }
 
 fn restore_tree(t: &Tree) -> Result<(), String> {
     delete_tree(t.hive, &t.path, t.wow32);
+    let r = root(t.hive);
+    let flags = KEY_READ | KEY_WRITE | view(t.wow32);
+    // Clé non supprimable (côté utilisateur, DirectInput n'accorde pas toujours le droit de
+    // suppression) : on remet au moins les valeurs, et on retire celles qu'on avait ajoutées.
+    if let Ok(k) = r.open_subkey_with_flags(&t.path, flags) {
+        fn clear(k: &RegKey, sub: &str, t: &Tree) {
+            let names: Vec<String> = k.enum_values().flatten().map(|(n, _)| n).collect();
+            for n in names {
+                if !t.values.iter().any(|v| v.sub == sub && v.name == n) {
+                    let _ = k.delete_value(&n);
+                }
+            }
+            for child in k.enum_keys().flatten().collect::<Vec<_>>() {
+                if let Ok(ck) = k.open_subkey_with_flags(&child, KEY_READ | KEY_WRITE) {
+                    let s = if sub.is_empty() { child } else { format!(r"{sub}\{child}") };
+                    clear(&ck, &s, t);
+                }
+            }
+        }
+        clear(&k, "", t);
+    }
     if !t.existed {
         return Ok(());
     }
-    let r = root(t.hive);
-    let flags = KEY_ALL_ACCESS | view(t.wow32);
     for sub in &t.keys {
         let p = if sub.is_empty() { t.path.clone() } else { format!(r"{}\{sub}", t.path) };
         r.create_subkey_with_flags(&p, flags).map_err(|e| format!("{p}: {e}"))?;
@@ -212,7 +231,7 @@ pub fn find_sdk(x64: bool) -> Option<PathBuf> {
 }
 
 fn write_oem(hive: Hive, path: &str) -> std::io::Result<()> {
-    let (k, _) = root(hive).create_subkey_with_flags(path, KEY_ALL_ACCESS)?;
+    let (k, _) = root(hive).create_subkey_with_flags(path, KEY_READ | KEY_WRITE)?;
     k.set_value("OEMName", &DISPLAY_NAME)?;
     let bin = |b: &[u8]| winreg::RegValue { bytes: std::borrow::Cow::Owned(b.to_vec()), vtype: REG_BINARY };
     k.set_raw_value("OEMData", &bin(&[0x43, 0x00, 0x08, 0x10, 0x12, 0x00, 0x00, 0x00]))?;
@@ -289,16 +308,16 @@ pub fn pin_clsid() -> bool {
 }
 
 fn write_clsid(dll: &Path, wow32: bool) -> std::io::Result<()> {
-    let (k, _) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey_with_flags(clsid_key(), KEY_ALL_ACCESS | view(wow32))?;
+    let (k, _) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey_with_flags(clsid_key(), KEY_READ | KEY_WRITE | view(wow32))?;
     k.set_value("", &"x360wheel-ffb G920 force feedback driver")?;
-    let (s, _) = k.create_subkey_with_flags("InprocServer32", KEY_ALL_ACCESS | view(wow32))?;
+    let (s, _) = k.create_subkey_with_flags("InprocServer32", KEY_READ | KEY_WRITE | view(wow32))?;
     s.set_value("", &dll.to_string_lossy().as_ref())?;
     s.set_value("ThreadingModel", &"Both")?;
     Ok(())
 }
 
 fn write_sdk(dll: &Path, wow32: bool) -> std::io::Result<()> {
-    let (k, _) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey_with_flags(sdk_key(), KEY_ALL_ACCESS | view(wow32))?;
+    let (k, _) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey_with_flags(sdk_key(), KEY_READ | KEY_WRITE | view(wow32))?;
     k.set_value("", &dll.to_string_lossy().as_ref())
 }
 
@@ -330,6 +349,9 @@ pub fn end() {
 /// Inscrit le pilote pour la session (restaure d'abord une session précédente restée en place).
 pub fn begin() -> Result<Session, String> {
     end();
+    // Restauration incomplète : la sauvegarde d'origine est gardée telle quelle (jamais
+    // remplacée par un état déjà modifié).
+    let keep_backup = backup_path().exists();
     let dll64 = bundled_dll(true).and_then(|p| cache(&p, "x64"));
     let dll32 = bundled_dll(false).and_then(|p| cache(&p, "x86"));
     if dll64.is_none() {
@@ -349,8 +371,10 @@ pub fn begin() -> Result<Session, String> {
         ],
     };
     let path = backup_path();
-    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
-    std::fs::write(&path, toml::to_string(&backup).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    if !keep_backup {
+        let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+        std::fs::write(&path, toml::to_string(&backup).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    }
 
     let res = (|| -> std::io::Result<()> {
         write_oem(Hive::Lm, OEM_KEY)?;
