@@ -90,8 +90,8 @@ impl Action {
                 "Télécharger l'installateur officiel de vJoy 2.2.2 ({VJOY_SIZE}) depuis github.com/BrunnerInnovation/vJoy, vérifier sa signature, l'installer sans son assistant, puis configurer vJoy 11. Demande les droits administrateur."
             ),
             Action::UninstallVjoy => tr!(
-                "Run the vJoy uninstaller. Games will no longer see the virtual wheel.",
-                "Lancer le désinstalleur de vJoy. Les jeux ne verront plus le volant virtuel."
+                "Remove this application's vJoy devices (11 to 14). The vJoy driver itself is removed only if no other vJoy device exists, so devices created by other software or by you (vJoy 1…) are left alone. Requires administrator rights.",
+                "Retirer les périphériques vJoy de l'application (11 à 14). Le pilote vJoy lui-même n'est retiré que s'il n'existe aucun autre périphérique vJoy : ceux créés par d'autres logiciels ou par vous (vJoy 1…) ne sont pas touchés. Demande les droits administrateur."
             )
             .to_string(),
             Action::ConfigureVjoy1 => tr!(
@@ -340,28 +340,67 @@ pub fn vjoy_uninstaller() -> Option<PathBuf> {
     Some(base.join("vJoy").join("unins000.exe")).filter(|p| p.exists())
 }
 
+/// Périphériques vJoy configurés dans le registre (numéros des clés DeviceNN).
+pub fn vjoy_configured_devices() -> Vec<u32> {
+    let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    let Ok(params) = hklm.open_subkey(r"SYSTEM\CurrentControlSet\Services\vjoy\Parameters") else { return Vec::new() };
+    params
+        .enum_keys()
+        .flatten()
+        .filter_map(|k| k.strip_prefix("Device").and_then(|n| n.parse().ok()))
+        .collect()
+}
+
+/// Désinstallation de vJoy (application en administrateur, `--uninstall-vjoy`) : on retire
+/// nos périphériques (11 à 14) ; le pilote n'est retiré que si aucun autre périphérique vJoy
+/// n'existe, pour ne pas casser ceux qu'un autre logiciel ou l'utilisateur a créés.
+pub fn uninstall_vjoy_elevated() -> Result<String, String> {
+    let mut log = Vec::new();
+    let ours: Vec<u32> = vjoy_configured_devices().into_iter().filter(|rid| crate::vjoy::slot_for_device(*rid).is_some()).collect();
+    if !ours.is_empty() {
+        let exe = crate::vjoy::dll_path().with_file_name("vJoyConfig.exe");
+        let mut args = vec!["-d".to_string()];
+        args.extend(ours.iter().map(u32::to_string));
+        let out = std::process::Command::new(&exe)
+            .args(&args)
+            .creation_flags(0x0800_0000)
+            .output()
+            .map_err(|e| format!("vJoyConfig : {e}"))?;
+        let list = ours.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+        log.push(trf!("vJoy devices {list} removed (code {})", "périphériques vJoy {list} retirés (code {})", out.status.code().unwrap_or(-1)));
+    }
+    let others: Vec<u32> = vjoy_configured_devices().into_iter().filter(|rid| crate::vjoy::slot_for_device(*rid).is_none()).collect();
+    if !others.is_empty() {
+        let list = others.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+        log.push(trf!(
+            "vJoy driver kept: vJoy {list} may be used by other software. Remove them with « Configure vJoy » if you don't need them, then uninstall again.",
+            "Pilote vJoy conservé : vJoy {list} peut servir à d'autres logiciels. Supprimez-les avec « Configure vJoy » si vous n'en avez pas besoin, puis désinstallez à nouveau."
+        ));
+        return Ok(log.join("\n"));
+    }
+    // Plus aucun périphérique : on retire vJoy entièrement.
+    if let Some(uninstaller) = vjoy_uninstaller() {
+        let status = std::process::Command::new(&uninstaller)
+            .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err(trf!("the vJoy uninstaller ended with code {}", "le désinstalleur de vJoy s'est terminé avec le code {}", status.code().unwrap_or(-1)));
+        }
+        log.push(tr!("vJoy uninstalled (official uninstaller).", "vJoy désinstallé (désinstalleur officiel).").to_string());
+    } else {
+        log.push(crate::vjoypkg::uninstall()?);
+    }
+    Ok(log.join("\n"))
+}
+
 fn uninstall_vjoy() -> Result<String, String> {
-    // Installé par l'installateur officiel : son désinstalleur ; sinon notre désinstallation.
-    if vjoy_uninstaller().is_none() {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let result = system::work_dir()?.join(crate::CLI_RESULT_FILE);
-        let _ = std::fs::remove_file(&result);
-        let code = system::run_elevated(&exe, "--uninstall-vjoy", false)?;
-        let text = std::fs::read_to_string(&result).unwrap_or_default();
-        return if code == 0 { Ok(text.lines().last().unwrap_or("ok").to_string()) } else { Err(text) };
-    }
-    let uninstaller = vjoy_uninstaller().ok_or_else(|| {
-        tr!(
-            "vJoy uninstaller not found (vJoy is probably already uninstalled)",
-            "désinstalleur de vJoy introuvable (vJoy est sans doute déjà désinstallé)"
-        )
-        .to_string()
-    })?;
-    let code = system::run_elevated(&uninstaller, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART", false)?;
-    if code != 0 {
-        return Err(trf!("the uninstaller ended with code {code}", "le désinstalleur s'est terminé avec le code {code}"));
-    }
-    Ok(tr!("vJoy uninstalled.", "vJoy désinstallé.").to_string())
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let result = system::work_dir()?.join(crate::CLI_RESULT_FILE);
+    let _ = std::fs::remove_file(&result);
+    let code = system::run_elevated(&exe, "--uninstall-vjoy", false)?;
+    let text = std::fs::read_to_string(&result).unwrap_or_default();
+    if code == 0 { Ok(text) } else { Err(text) }
 }
 
 fn configure_vjoy1() -> Result<String, String> {

@@ -38,7 +38,7 @@ fn run_cli(arg: &str) -> Option<i32> {
             }
             setup::install_vjoy_bundled_elevated()
         }
-        "--uninstall-vjoy" => vjoypkg::uninstall(),
+        "--uninstall-vjoy" => setup::uninstall_vjoy_elevated(),
         _ => return None,
     };
     let (code, text) = match result {
