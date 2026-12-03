@@ -25,6 +25,8 @@ pub const VJOY1_ARGS: &str = "1 -f -a x y z -b 16 -s 1 -e all";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     InstallWinUsb,
+    /// Solution de secours : Zadig, si l'installation directe échoue.
+    OpenZadig,
     RestoreMicrosoftDriver,
     InstallVjoy,
     UninstallVjoy,
@@ -36,7 +38,8 @@ pub enum Action {
 impl Action {
     pub fn label(self) -> &'static str {
         match self {
-            Action::InstallWinUsb => tr!("Install the WinUSB driver (Zadig)", "Installer le pilote WinUSB (Zadig)"),
+            Action::InstallWinUsb => tr!("Install the WinUSB driver", "Installer le pilote WinUSB"),
+            Action::OpenZadig => tr!("Use Zadig instead", "Passer plutôt par Zadig"),
             Action::RestoreMicrosoftDriver => tr!("Restore the Microsoft driver", "Revenir au pilote Microsoft"),
             Action::InstallVjoy => tr!("Install vJoy 2.2.2", "Installer vJoy 2.2.2"),
             Action::UninstallVjoy => tr!("Uninstall vJoy", "Désinstaller vJoy"),
@@ -49,7 +52,12 @@ impl Action {
     /// Texte de confirmation montré avant de lancer l'action.
     pub fn confirmation(self) -> String {
         match self {
-            Action::InstallWinUsb => trf!(
+            Action::InstallWinUsb => tr!(
+                "Put the receiver on Windows' own WinUSB driver (C:\\Windows\\INF\\winusb.inf, from Microsoft): nothing is downloaded, signed or added to trusted certificates. Xbox 360 wireless controllers will stop working through XInput until you restore the Microsoft driver. Requires administrator rights.",
+                "Passer le récepteur sur le pilote WinUSB fourni avec Windows (C:\\Windows\\INF\\winusb.inf, de Microsoft) : rien n'est téléchargé, signé ni ajouté aux certificats de confiance. Les manettes 360 sans fil ne marcheront plus en XInput tant que vous ne remettez pas le pilote Microsoft. Demande les droits administrateur."
+            )
+            .to_string(),
+            Action::OpenZadig => trf!(
                 "Download Zadig 2.9 ({ZADIG_SIZE}) from github.com/pbatard/libwdi, check its signature and open it. Zadig asks for administrator rights; follow the steps shown here.",
                 "Télécharger Zadig 2.9 ({ZADIG_SIZE}) depuis github.com/pbatard/libwdi, vérifier sa signature et l'ouvrir. Zadig demande les droits administrateur ; suivez les étapes affichées ici."
             ),
@@ -87,12 +95,13 @@ impl Action {
 
     /// L'action a besoin que le pont soit arrêté (récepteur ou vJoy libérés).
     pub fn needs_bridge_stopped(self) -> bool {
-        !matches!(self, Action::InstallWinUsb | Action::InstallVjoy | Action::InstallWinUhid)
+        !matches!(self, Action::InstallWinUsb | Action::OpenZadig | Action::InstallVjoy | Action::InstallWinUhid)
     }
 
     pub fn run(self) -> Result<String, String> {
         match self {
-            Action::InstallWinUsb => install_winusb(),
+            Action::InstallWinUsb => install_winusb_direct(),
+            Action::OpenZadig => install_winusb(),
             Action::RestoreMicrosoftDriver => restore_microsoft_driver(),
             Action::InstallVjoy => install_vjoy(),
             Action::UninstallVjoy => uninstall_vjoy(),
@@ -127,6 +136,19 @@ fn fetch(url: &str, file: &str, signer: &str) -> Result<PathBuf, String> {
         trf!("{file}: {e} — file deleted", "{file} : {e} — fichier supprimé")
     })?;
     Ok(path)
+}
+
+/// Relance l'application en administrateur avec `--install-winusb` (voir winusb.rs).
+fn install_winusb_direct() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let result = system::work_dir()?.join(crate::CLI_RESULT_FILE);
+    let _ = std::fs::remove_file(&result);
+    let code = system::run_elevated(&exe, "--install-winusb", false)?;
+    let text = std::fs::read_to_string(&result).unwrap_or_default();
+    if code != 0 {
+        return Err(text);
+    }
+    Ok(text.lines().last().unwrap_or("ok").to_string())
 }
 
 fn install_winusb() -> Result<String, String> {

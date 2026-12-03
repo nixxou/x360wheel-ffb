@@ -135,7 +135,7 @@ impl App {
         if action.needs_bridge_stopped() {
             self.engine.stop();
         }
-        if action == Action::InstallWinUsb {
+        if action == Action::OpenZadig {
             self.zadig_steps = true;
         }
         journal::push(action.label());
@@ -289,6 +289,13 @@ impl App {
                         && ui.add_enabled(!busy, egui::Button::new(RichText::new(Action::InstallWinUsb.label()).strong())).clicked()
                     {
                         self.pending = Some(Action::InstallWinUsb);
+                    }
+                    if ov.receiver != ReceiverState::Ready
+                        && ui.add_enabled(!busy, egui::Button::new(Action::OpenZadig.label()))
+                            .on_hover_text(tr!("If the direct installation fails", "Si l'installation directe échoue"))
+                            .clicked()
+                    {
+                        self.pending = Some(Action::OpenZadig);
                     }
                     if ov.receiver == ReceiverState::Ready
                         && ui.add_enabled(!busy, egui::Button::new(Action::RestoreMicrosoftDriver.label())).clicked()

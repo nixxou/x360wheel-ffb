@@ -17,10 +17,39 @@ mod setup;
 mod system;
 mod vjoy;
 mod winuhid;
+mod winusb;
 
 use eframe::egui;
 
+/// Résultat d'une commande lancée en administrateur par l'application (lu par setup.rs).
+pub const CLI_RESULT_FILE: &str = "cli-result.log";
+
+/// Commandes sans fenêtre : `--install-winusb` (relancée en administrateur par le bouton
+/// d'installation) et `--winusb-dry-run` (vérification sans modification).
+fn run_cli(arg: &str) -> Option<i32> {
+    let result = match arg {
+        "--install-winusb" => winusb::install(false),
+        "--winusb-dry-run" => winusb::install(true),
+        _ => return None,
+    };
+    let (code, text) = match result {
+        Ok(t) => (0, t),
+        Err(e) => (1, e),
+    };
+    if let Ok(dir) = system::work_dir() {
+        let _ = std::fs::write(dir.join(CLI_RESULT_FILE), &text);
+    }
+    Some(code)
+}
+
 fn main() -> eframe::Result<()> {
+    if let Some(arg) = std::env::args().nth(1) {
+        let (config, _) = config::Config::load();
+        i18n::set(config.language);
+        if let Some(code) = run_cli(&arg) {
+            std::process::exit(code);
+        }
+    }
     journal::init();
     journal::push(format!("x360wheel-ffb {}", env!("CARGO_PKG_VERSION")));
     let (config, load_error) = config::Config::load();
