@@ -368,6 +368,6 @@ pub fn run(receiver_in_use: bool, kind: crate::gamedev::Kind) -> Overview {
         admin: crate::system::is_elevated(),
         test_signing: crate::system::test_signing_on(),
         secure_boot: crate::system::secure_boot_on(),
-        vjoy_uninstaller: crate::setup::vjoy_uninstaller().is_some(),
+        vjoy_uninstaller: crate::setup::vjoy_uninstaller().is_some() || vjoy_driver_in_store(),
         receiver, receiver_text, vjoy, vjoy_text, vjoy1, vjoy1_text, details }
 }

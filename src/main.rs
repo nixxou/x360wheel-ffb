@@ -18,6 +18,7 @@ mod system;
 mod vjoy;
 mod winuhid;
 mod winusb;
+mod vjoypkg;
 
 use eframe::egui;
 
@@ -30,6 +31,8 @@ fn run_cli(arg: &str) -> Option<i32> {
     let result = match arg {
         "--install-winusb" => winusb::install(false),
         "--winusb-dry-run" => winusb::install(true),
+        "--install-vjoy" => setup::install_vjoy_bundled_elevated(),
+        "--uninstall-vjoy" => vjoypkg::uninstall(),
         _ => return None,
     };
     let (code, text) = match result {

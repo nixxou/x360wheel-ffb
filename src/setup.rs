@@ -1,6 +1,7 @@
 //! Actions d'installation proposées par la page d'accueil. Elles s'exécutent dans un fil à
 //! part ; celles qui touchent au système demandent les droits administrateur à Windows.
 
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 
 use crate::system;
@@ -233,7 +234,53 @@ pnputil.exe /scan-devices
     .to_string())
 }
 
+/// Exécuté par l'application relancée en administrateur (`--install-vjoy`) : pilote livré,
+/// puis vJoy activé et vJoy 1 créé avec notre configuration, comme le ferait l'installateur.
+pub fn install_vjoy_bundled_elevated() -> Result<String, String> {
+    let mut log = crate::vjoypkg::install()?;
+    let exe = crate::vjoy::dll_path().with_file_name("vJoyConfig.exe");
+    if !exe.exists() {
+        return Err(trf!("{} not found", "{} introuvable", exe.display()));
+    }
+    // Laisser Windows démarrer le périphérique avant de le configurer.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let args: Vec<&str> = VJOY1_ARGS.split_whitespace().collect();
+    for a in [vec!["enable", "on"], args, vec!["-t", "1"]] {
+        let out = std::process::Command::new(&exe)
+            .args(&a)
+            .creation_flags(0x0800_0000)
+            .output()
+            .map_err(|e| format!("vJoyConfig : {e}"))?;
+        log.push_str(&format!("\nvJoyConfig {} → {}", a.join(" "), out.status.code().unwrap_or(-1)));
+    }
+    Ok(log)
+}
+
+/// vJoy livré avec l'application : une seule demande de droits, aucune fenêtre.
+fn install_vjoy_bundled() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let result = system::work_dir()?.join(crate::CLI_RESULT_FILE);
+    let _ = std::fs::remove_file(&result);
+    let code = system::run_elevated(&exe, "--install-vjoy", false)?;
+    let text = std::fs::read_to_string(&result).unwrap_or_default();
+    if code != 0 {
+        return Err(text);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let ok = crate::vjoy::get().map(|vj| crate::diagnostics::vjoy1_problems(&vj.caps(1)).is_empty()).unwrap_or(false);
+    if !ok {
+        return Ok(trf!(
+            "vJoy installed, but vJoy 1 does not have the expected configuration yet. Restart Windows if asked, then click « Configure vJoy 1 ».\n{text}",
+            "vJoy installé, mais vJoy 1 n'a pas encore la configuration attendue. Redémarrez Windows si demandé, puis cliquez sur « Configurer vJoy 1 ».\n{text}"
+        ));
+    }
+    Ok(tr!("vJoy installed and vJoy 1 configured.", "vJoy installé et vJoy 1 configuré.").to_string())
+}
+
 fn install_vjoy() -> Result<String, String> {
+    if crate::vjoypkg::bundle_dir().is_some() {
+        return install_vjoy_bundled();
+    }
     let setup = fetch(VJOY_URL, VJOY_FILE, VJOY_SIGNER)?;
     // Installateur Inno Setup officiel, sans ses fenêtres.
     let code = system::run_elevated(&setup, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART", false)?;
@@ -278,6 +325,15 @@ pub fn vjoy_uninstaller() -> Option<PathBuf> {
 }
 
 fn uninstall_vjoy() -> Result<String, String> {
+    // Installé par l'installateur officiel : son désinstalleur ; sinon notre désinstallation.
+    if vjoy_uninstaller().is_none() {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let result = system::work_dir()?.join(crate::CLI_RESULT_FILE);
+        let _ = std::fs::remove_file(&result);
+        let code = system::run_elevated(&exe, "--uninstall-vjoy", false)?;
+        let text = std::fs::read_to_string(&result).unwrap_or_default();
+        return if code == 0 { Ok(text.lines().last().unwrap_or("ok").to_string()) } else { Err(text) };
+    }
     let uninstaller = vjoy_uninstaller().ok_or_else(|| {
         tr!(
             "vJoy uninstaller not found (vJoy is probably already uninstalled)",

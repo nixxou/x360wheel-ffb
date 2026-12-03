@@ -34,6 +34,10 @@ pub const EFFECT_USAGES: [(u32, u32); 11] = [
 ];
 
 pub fn dll_path() -> PathBuf {
+    // vJoy livré avec l'application en priorité (voir vjoypkg.rs).
+    if let Some(p) = crate::vjoypkg::bundled_dll() {
+        return p;
+    }
     let base = std::env::var_os("ProgramFiles").unwrap_or_else(|| "C:\\Program Files".into());
     PathBuf::from(base).join("vJoy").join("x64").join("vJoyInterface.dll")
 }
