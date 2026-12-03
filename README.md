@@ -1,123 +1,79 @@
-# Retour de force du Xbox 360 Wireless Racing Wheel sous Windows
+# x360wheel-ffb
 
-Sous Windows, le pilote officiel du volant Microsoft Xbox 360 Wireless Racing Wheel (WRW01)
-ne fournit que la direction et les vibrations. Ce projet lui rend son retour de force : un
-pont en espace utilisateur lit le volant par le récepteur sans fil, le recopie sur un
-périphérique virtuel **vJoy**, et traduit pour le volant les effets que les jeux envoient à vJoy.
+Le volant Xbox 360 Wireless Racing Wheel de Microsoft (WRW01) a un vrai moteur de retour de force, mais sous Windows le pilote officiel ne s'en sert que pour vibrer. Ce programme le récupère : il parle directement au volant par le récepteur sans fil pour PC, présente aux jeux un volant virtuel, et renvoie au vrai volant les effets que le jeu demande.
 
-État au 3 décembre 2026 : entrées, force constante, autocentrage, lissage et vibration
-fonctionnent, vérifiés dans LibreCorsa.
+Testé avec LibreCorsa et joy.cpl sur Windows 10. Pas encore essayé sur un gros jeu du commerce, les retours sont bienvenus.
 
-## Prérequis
+## Ce qu'il faut
 
-1. **Pilote WinUSB sur le récepteur sans fil** (045e:0719), installé avec Zadig.
-   Tant qu'il est en place, les manettes 360 sans fil ne passent plus par XInput.
-   Retour arrière : désinstaller le périphérique dans le Gestionnaire de périphériques,
-   en supprimant le pilote, puis rebrancher.
-2. **vJoy 2.2.2.0** (fork BrunnerInnovation, signé). Dans *Configure vJoy*, périphérique 1 :
-   axes X, Y, Z ; 16 boutons ; 1 POV en mode discret (« 4 Directions ») ;
-   *Enable Effects* avec tous les effets.
-3. **Python 3** et les paquets : `pip install -r requirements.txt`
-4. Le **bloc secteur** du volant : sans lui, pas de retour de force.
+- Le volant **avec son bloc secteur**. Sur piles, il n'y a pas de retour de force.
+- Le récepteur sans fil Xbox 360 pour Windows (USB `045E:0719`). Je n'ai pas essayé de clone.
+- Windows 64 bits. Testé sous Windows 10 seulement.
+- Pour compiler : Rust (`cargo`).
 
-## Application (Rust)
-
-L'application `x360wheel-ffb` remplace le pont Python : même protocole, avec une interface.
+## Compiler et lancer
 
 ```
 cargo build --release
 target\release\x360wheel-ffb.exe
 ```
 
-Interface en anglais par défaut ; français dans Settings → Application.
+L'interface est en anglais ; le français se choisit dans Settings → Application.
 
-Onglets :
+## Première installation
 
-| Onglet | Contenu |
-|---|---|
-| Accueil (Home) | installation pas à pas : récepteur et pilote WinUSB (Zadig téléchargé, vérifié et lancé ; retour au pilote Microsoft automatique), vJoy (installation et désinstallation de la version 2.2.2 officielle, vérification de version), configuration automatique de vJoy 1 (`vJoyConfig`), état du volant ; détail de toutes les vérifications |
-| Activité | par volant : angle, pédales, boutons, force envoyée, vibration, autocentrage, courbe force / angle sur 10 s, effets demandés par le jeu |
-| Réglages | force maximale et minimale, lissage, sens, autocentrage, effets transmis et leurs gains, vibration, rotation, courbe et zone morte de direction, mode et sens des pédales, ordre des boutons ; appliqués en direct |
-| Tests des effets | force à gauche / à droite, choc, ressort, amortisseur, friction, inertie, vibration aiguë / grave, avec intensité et durée |
-| Profils | un jeu de réglages par jeu : créer, renommer, supprimer, choisir ; démarrage automatique du pont |
-| Journal | événements (connexions, commandes refusées, essais, erreurs) |
+Tout se fait depuis l'onglet Accueil, dans l'ordre affiché.
 
-Configuration : `%APPDATA%\x360wheel-ffb\config.toml`.
+**1. Le récepteur.** Il doit passer du pilote Xbox de Windows au pilote WinUSB, sinon le programme ne peut pas lui parler. Le bouton « Installer le pilote WinUSB » utilise le WinUSB fourni avec Windows : rien n'est téléchargé et aucun certificat n'est ajouté. Si le programme n'arrive pas à ouvrir le récepteur juste après, débranchez-le et rebranchez-le. Zadig reste proposé en secours.
 
-Le pont Python et l'application ne peuvent pas tourner en même temps : un seul programme
-à la fois peut ouvrir le récepteur et alimenter vJoy.
+Tant que WinUSB est en place, les manettes Xbox 360 sans fil ne marchent plus normalement. Le bouton « Revenir au pilote Microsoft » remet tout comme avant.
 
-## Pont Python (prototype)
+**2. Le volant que voient les jeux.** Deux choix :
 
-```
-python x360wheel_bridge.py --max-force 80
-```
+- **vJoy** : un volant générique, sans rien de spécial à faire. C'est le choix par défaut. vJoy 2.2.2 est livré avec le programme (pilote signé par Microsoft, fichiers d'origine dans `third_party/vjoy`) et s'installe en un clic, sans assistant. Le programme utilise les périphériques vJoy 11 à 14, un par volant, pour laisser vJoy 1 à 10 aux autres logiciels. Les jeux ne connaissent pas sa rotation : réglez-la dans le jeu.
+- **Logitech G920 virtuel** : le volant se présente comme un G920, que beaucoup de jeux reconnaissent tout seuls, et annonce sa vraie rotation de 270°. C'est plus récent et moins testé. Il faut le pilote WinUHid, à compiler soi-même (`tools/build-winuhid.ps1`, Visual Studio et WDK), le mode test de Windows pour l'installer, et le programme doit tourner en administrateur. Les boutons pour activer ou désactiver le mode test sont dans l'application.
 
-| Option | Rôle | Défaut |
-|---|---|---|
-| `--max-force N` | force du volant pour 100 % demandés par le jeu (1 à 127) | 127 |
-| `--slew N` | variation maximale de la force par seconde (0 = sans lissage) | 1000 |
-| `--invert` | inverser le sens de la force | non |
-| `--keep-autocenter` | garder l'autocentrage du volant quand un jeu a des effets | non |
-| `--rotation D` / `--game-rotation D` | rotation du volant / supposée par le jeu, en degrés | 270 / 270 |
-| `--periodic-rumble` | effets périodiques du jeu envoyés à la vibration | non |
-| `--shock-rumble` | impulsion de vibration sur les chocs | non |
-| `--rumble-gain P` | intensité de la vibration en % | 100 |
-| `--rumble-split-hz F` | fréquence séparant moteur grave (dessous) et aigu (dessus) | 25 |
-| `--ffb-log` | journal des paquets de retour de force reçus (`x360wheel_ffb.log`) | non |
-| `--test` | essai de force : droite 6 s puis gauche 6 s, à 50 % | — |
-| `--test-rumble` | essai de vibration : aigu, grave, choc | — |
+Le choix se fait par profil, donc on peut prendre vJoy pour un jeu et le G920 pour un autre.
 
-Correspondance vJoy : X volant, Y accélérateur, Z frein, POV 1 croix directionnelle,
-boutons dans l'ordre d'un Logitech G920 (1 A, 2 B, 3 X, 4 Y, 5 RB, 6 LB, 7 Start,
-8 Back, 9 RS, 10 LS, 11 Guide). Le volant du slot N est recopié sur vJoy N+1.
+**3. Le volant.** Appuyez sur le bouton Guide pour l'allumer, puis tournez-le un peu : il ne se signale que quand quelque chose bouge.
 
-Sécurité : le volant tourne réellement. L'effet est créé avec une durée limitée (environ 4,5 s)
-et relancé toutes les 3 s : si le pont plante, le volant s'arrête seul. En quittant, le pont
-remet la force à zéro, coupe la vibration et rétablit l'autocentrage.
+## Réglages
 
-## Fichiers
+Les autres onglets :
 
-| Fichier | Rôle |
-|---|---|
-| `x360wheel_bridge.py` | le pont (point d'entrée) |
-| `x360wheel_ffb.py` | traduction des effets vJoy en commandes pour le volant, vibration |
-| `x360wheel_live.py` | lecture du récepteur ; seul, affiche les entrées en direct |
-| `vjoy.py` | accès à vJoy par la DLL installée avec le pilote |
-| `x360wheel_probe.py` | tout premier test de force (historique ; sa détection est dépassée) |
-| `experiments/` | scripts des essais qui ont servi à établir le protocole |
+- **Activité** : angle, pédales, boutons, force envoyée et effets demandés par le jeu, en direct.
+- **Réglages** : force maximale et minimale, lissage, autocentrage, effets transmis et leur intensité, vibration en renfort de certains effets, rotation, courbe de direction, pédales, ordre des boutons. Tout s'applique sans redémarrer.
+- **Tests des effets** : pour sentir chaque effet sans lancer de jeu.
+- **Profils** : un jeu de réglages par jeu.
+- **Journal** : connexions, erreurs, actions. Aussi dans `%LOCALAPPDATA%\x360wheel-ffb\journal.log`.
 
-## Protocole : ce qui a été mesuré sur le matériel
+Les réglages sont dans `%APPDATA%\x360wheel-ffb\config.toml`.
 
-Point de départ : les notes de rétro-ingénierie du projet Linux
-[X360TrueWireless](https://github.com/NewAbbreviations950/X360TrueWireless/blob/main/docs/protocol.md).
-Ce dépôt n'affiche aucune licence : son code n'a pas été recopié, seul le protocole
-documenté a servi. Mesures faites ici, parfois différentes de ces notes :
+Le volant tourne vraiment, gardez les mains dessus pendant les tests. Chaque effet a une durée limitée à environ 4,5 s et le programme le relance tant qu'il tourne : s'il plante, le volant s'arrête de lui-même. En quittant, la force est remise à zéro et l'autocentrage rétabli.
 
-- **Voyant joueur obligatoire** : `00 00 08 46+slot`. Sans lui, le volant ne transmet presque
-  rien. La demande de présence `08 00 0f c0` lui fait refaire sa liaison et efface son numéro
-  de joueur : on le détecte plutôt à son trafic.
-- **Rapports d'état** : `00 01 00 X0 .. 02 …`, l'octet 3 varie (f0 au repos, 80 et a0 pendant le
-  retour de force), l'octet 5 vaut 02. Angle aux octets 10-11 (signé, −32768 gauche à +32767
-  droite), frein octet 8, accélérateur octet 9 (0 à 255), boutons octets 6 et 7.
-  Le volant n'envoie un rapport que quand quelque chose change.
-- **Durée d'effet `ff`** : environ 4,5 s. Un démarrage `0b 08` pendant la lecture ne relance pas
-  le compteur ; arrêt `0b 04` puis démarrage, oui.
-- **Autocentrage** : `00 00 0b 10` le coupe, `00 00 0b 20` le rétablit (hors du canal `00 01 0f c0`).
-  Gain global : `00 00 0b 7f`.
-- **Vibration** : `00 01 0f c0 00 AA GG`, premier octet moteur aigu, second moteur grave.
-- **vJoy 2.2.2** transmet la force (16 bits signés) dans un champ 32 bits sans conserver le
-  signe : −2500 arrive en 63036.
-- **Sens** : en DirectInput, une force constante négative tire à droite.
+## Le protocole
 
-## À faire
+Le point de départ, ce sont les notes du projet Linux [X360TrueWireless](https://github.com/NewAbbreviations950/X360TrueWireless/blob/main/docs/protocol.md). Je n'en ai pas repris de code, seulement le protocole qu'elles décrivent. Ce qui suit a été mesuré sur mon volant, et ne colle pas toujours à ces notes :
 
-- Vérifier sur le matériel le sens et l'intensité des effets de condition (ressort, amortisseur,
-  friction, inertie), transmis par l'application mais pas encore éprouvés en jeu.
-- Vibration XInput par une manette virtuelle (ViGEm).
-- Choix automatique du profil selon le jeu lancé.
-- Pilote HID dédié, pour se passer de vJoy.
+- Le voyant joueur (`00 00 08 46+slot`) est obligatoire : sans lui, le volant n'envoie presque rien. La demande de présence `08 00 0f c0` le fait se reconnecter et lui fait perdre son numéro, donc mieux vaut l'éviter et repérer le volant à son trafic.
+- Rapports d'état `00 01 00 X0 .. 02 …` : l'octet 3 change pendant le retour de force (f0, 80, a0). Angle en octets 10-11 (signé), frein octet 8, accélérateur octet 9, boutons octets 6-7.
+- Un effet lancé avec la durée `ff` dure environ 4,5 s. Pour le prolonger, il faut l'arrêter (`0b 04`) puis le relancer (`0b 08`) ; un simple relancement ne suffit pas.
+- Autocentrage : `00 00 0b 10` le coupe, `00 00 0b 20` le remet. Gain global : `00 00 0b 7f`.
+- Vibration : `00 01 0f c0 00 AA GG`, AA pour le moteur aigu, GG pour le grave.
+- vJoy 2.2.2 transmet la force sur 16 bits signés sans étendre le signe : −2500 arrive en 63036. En DirectInput, une force constante négative tire à droite.
+
+Le détail du G920 virtuel (descripteur, effets PID, HID++) est dans `docs/virtual-g920.md`.
+
+## Le prototype Python
+
+Le premier pont, en Python, est toujours là (`x360wheel_bridge.py`, avec `pip install -r requirements.txt`). Il ne gère que vJoy et se configure en ligne de commande (`--help`). Les scripts de `experiments/` sont ceux qui ont servi à trouver le protocole.
+
+## Ce qui reste à faire
+
+- Vérifier en jeu le sens et la force des effets de condition (ressort, amortisseur, friction, inertie).
+- Confirmer l'ordre de quelques boutons du G920 virtuel (View/Menu, LS/RS) avec un jeu qui affiche son profil G920.
+- Choisir le profil automatiquement selon le jeu lancé.
 
 ## Licence
 
-À décider.
+Pas encore choisie. Une partie du code du G920 virtuel vient de SteeringWheelEmulator, sous licence non commerciale, et ça devra être pris en compte. vJoy, WinUHid et le code issu d'OpenFFBoard sont sous licence MIT. Le détail est dans `NOTICE.md`.
