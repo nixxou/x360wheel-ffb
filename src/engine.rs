@@ -172,6 +172,13 @@ impl Engine {
 
         self.stop.store(false, Ordering::SeqCst);
         self.running.store(true, Ordering::SeqCst);
+        // Le périphérique de jeu du joueur 1 existe dès le démarrage (au neutre), même si le
+        // volant dort encore : un jeu lancé avant le réveil du volant le trouve.
+        {
+            let settings = self.settings.lock().unwrap().clone();
+            let mut s = self.slots[0].lock().unwrap();
+            self.feed_game_device(0, &mut s, &settings);
+        }
         let me = self.clone();
         *self.tick_thread.lock().unwrap() = Some(
             std::thread::Builder::new()
