@@ -45,6 +45,13 @@ Copy-To "$build\release\x360wheel-ffb.exe" 'x360wheel-ffb.exe'
 Copy-To "$build\release\x360wheel_ffb_oem.dll" 'x360wheel_ffb_oem.dll'
 Copy-To "$build\i686-pc-windows-msvc\release\x360wheel_ffb_oem.dll" 'oem\x86\x360wheel_ffb_oem.dll'
 Copy-To 'third_party\vjoy' 'vjoy'
+# Outils de démonstration de vJoy jamais utilisés par l'application (moniteur, feeder, liste,
+# et leurs bibliothèques) : restent dans third_party, pas dans la release. Gardés : vJoyConfig
+# et vJoyConf (configuration), vJoyInstall, vJoyInterface et les bibliothèques d'exécution.
+foreach ($f in 'JoyMonitor.exe', 'vJoyMonitor.dll', 'msvcp120.dll', 'msvcr120.dll', 'vJoyFeeder.exe', 'vJoyList.exe',
+        'mfc140u.dll', 'LBIndustrialCtrls.dll', 'vJoyInterfaceWrap.dll', 'vGenInterface.dll', 'msvcp140_1.dll') {
+    Remove-Item (Join-Path $out "vjoy\x64\$f") -ErrorAction SilentlyContinue
+}
 Copy-To 'third_party\vigembus' 'vigembus'
 
 # WinUHid (pilote du G920 virtuel), compilé par tools\build-winuhid.ps1.

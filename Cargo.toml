@@ -21,3 +21,11 @@ toml = "1.2.3"
 vigem-client = { version = "0.1.4", features = ["unstable_xtarget_notification"] }
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_Security", "Win32_Devices_DeviceAndDriverInstallation", "Win32_UI_Input_XboxController"] }
 winreg = "0.56.0"
+
+[profile.release]
+# Release plus légère (moins de 10 Mo zippée) : optimisée pour la taille, une seule unité de
+# compilation, optimisation à l'édition de liens, symboles retirés.
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
