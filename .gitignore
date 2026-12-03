@@ -1,0 +1,7 @@
+# Journaux produits par le pont et les essais
+*.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
