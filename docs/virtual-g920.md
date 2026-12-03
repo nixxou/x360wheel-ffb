@@ -52,7 +52,7 @@ suit maintenant la voie B, comme SteeringWheelEmulator :
   appel dans une file en mémoire partagée ; l'application (`src/oem.rs`) les traduit en
   paquets `Ffb`, puis la traduction habituelle vers le volant (conditions jouées par le volant) ;
 - kit Logitech (`LogitechSteeringWheel.dll`) : non livré ; s'il est fourni par l'utilisateur
-  (`%ProgramData%60wheel-ffb\logisdkd|x86`, ou installation Logitech Gaming Software),
+  (`%ProgramData%\x360wheel-ffb\logisdk\x64` et `x86`, ou installation Logitech Gaming Software),
   il est déclaré pour la session.
 
 ## Choix précédent (3 décembre 2026) : descripteur authentique + PID + HID++
