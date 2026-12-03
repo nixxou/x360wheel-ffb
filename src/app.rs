@@ -639,15 +639,29 @@ impl App {
         if let Some(action) = self.pending {
             let mut go = false;
             let mut close = false;
+            let mut force_all = false;
             let r = egui::Modal::new(egui::Id::unique("action_confirm")).show(ctx, |ui| {
                 ui.set_max_width(420.0);
                 ui.heading(action.label());
                 ui.add_space(4.0);
                 ui.label(action.confirmation());
+                // Désinstallation de vJoy : signaler les périphériques vJoy d'autres logiciels.
+                let others = if action == Action::UninstallVjoy { crate::setup::other_vjoy_devices() } else { Vec::new() };
+                if !others.is_empty() {
+                    let list = others.iter().map(|n| format!("vJoy {n}")).collect::<Vec<_>>().join(", ");
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(trf!(
+                        "Other vJoy devices exist: {list}. They may belong to other software or to you. « Continue » keeps them and the vJoy driver; « Uninstall vJoy completely » removes them too.",
+                        "D'autres périphériques vJoy existent : {list}. Ils peuvent appartenir à d'autres logiciels ou à vous. « Continuer » les garde, ainsi que le pilote vJoy ; « Désinstaller vJoy entièrement » les retire aussi."
+                    )).color(RED).strong());
+                }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button(RichText::new(tr!("Continue", "Continuer")).strong()).clicked() {
                         go = true;
+                    }
+                    if !others.is_empty() && ui.button(RichText::new(Action::UninstallVjoyAll.label()).color(RED)).clicked() {
+                        force_all = true;
                     }
                     if ui.button(tr!("Cancel", "Annuler")).clicked() {
                         close = true;
@@ -657,6 +671,9 @@ impl App {
             if go {
                 self.pending = None;
                 self.launch(action);
+            } else if force_all {
+                self.pending = None;
+                self.launch(Action::UninstallVjoyAll);
             } else if close || r.should_close() {
                 self.pending = None;
             }

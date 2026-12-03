@@ -40,6 +40,8 @@ pub enum Action {
     RestoreMicrosoftDriver,
     InstallVjoy,
     UninstallVjoy,
+    /// vJoy retiré entièrement, même si d'autres périphériques vJoy existent (confirmé).
+    UninstallVjoyAll,
     ConfigureVjoy1,
     InstallWinUhid,
     EnableTestMode,
@@ -55,6 +57,7 @@ impl Action {
             Action::RestoreMicrosoftDriver => tr!("Restore the Microsoft driver", "Revenir au pilote Microsoft"),
             Action::InstallVjoy => tr!("Install vJoy 2.2.2", "Installer vJoy 2.2.2"),
             Action::UninstallVjoy => tr!("Uninstall vJoy", "Désinstaller vJoy"),
+            Action::UninstallVjoyAll => tr!("Uninstall vJoy completely", "Désinstaller vJoy entièrement"),
             Action::ConfigureVjoy1 => tr!("Configure vJoy 11 automatically", "Configurer vJoy 11 automatiquement"),
             Action::InstallWinUhid => tr!("Install the WinUHid driver", "Installer le pilote WinUHid"),
             Action::EnableTestMode => tr!("Turn on Windows test mode", "Activer le mode test de Windows"),
@@ -89,6 +92,11 @@ impl Action {
                 "Download the official vJoy 2.2.2 installer ({VJOY_SIZE}) from github.com/BrunnerInnovation/vJoy, check its signature, install it without its wizard, then configure vJoy 11. Requires administrator rights.",
                 "Télécharger l'installateur officiel de vJoy 2.2.2 ({VJOY_SIZE}) depuis github.com/BrunnerInnovation/vJoy, vérifier sa signature, l'installer sans son assistant, puis configurer vJoy 11. Demande les droits administrateur."
             ),
+            Action::UninstallVjoyAll => tr!(
+                "Remove the vJoy driver and every vJoy device, including those used by other software.",
+                "Retirer le pilote vJoy et tous les périphériques vJoy, y compris ceux utilisés par d'autres logiciels."
+            )
+            .to_string(),
             Action::UninstallVjoy => tr!(
                 "Remove this application's vJoy devices (11 to 14). The vJoy driver itself is removed only if no other vJoy device exists, so devices created by other software or by you (vJoy 1…) are left alone. Requires administrator rights.",
                 "Retirer les périphériques vJoy de l'application (11 à 14). Le pilote vJoy lui-même n'est retiré que s'il n'existe aucun autre périphérique vJoy : ceux créés par d'autres logiciels ou par vous (vJoy 1…) ne sont pas touchés. Demande les droits administrateur."
@@ -133,7 +141,8 @@ impl Action {
             Action::OpenZadig => install_winusb(),
             Action::RestoreMicrosoftDriver => restore_microsoft_driver(),
             Action::InstallVjoy => install_vjoy(),
-            Action::UninstallVjoy => uninstall_vjoy(),
+            Action::UninstallVjoy => uninstall_vjoy(false),
+            Action::UninstallVjoyAll => uninstall_vjoy(true),
             Action::ConfigureVjoy1 => configure_vjoy1(),
             Action::InstallWinUhid => winuhid_script("tools/install-winuhid.ps1"),
             Action::UninstallWinUhid => winuhid_script("tools/uninstall-winuhid.ps1"),
@@ -354,7 +363,7 @@ pub fn vjoy_configured_devices() -> Vec<u32> {
 /// Désinstallation de vJoy (application en administrateur, `--uninstall-vjoy`) : on retire
 /// nos périphériques (11 à 14) ; le pilote n'est retiré que si aucun autre périphérique vJoy
 /// n'existe, pour ne pas casser ceux qu'un autre logiciel ou l'utilisateur a créés.
-pub fn uninstall_vjoy_elevated() -> Result<String, String> {
+pub fn uninstall_vjoy_elevated(all: bool) -> Result<String, String> {
     let mut log = Vec::new();
     let ours: Vec<u32> = vjoy_configured_devices().into_iter().filter(|rid| crate::vjoy::slot_for_device(*rid).is_some()).collect();
     if !ours.is_empty() {
@@ -370,7 +379,7 @@ pub fn uninstall_vjoy_elevated() -> Result<String, String> {
         log.push(trf!("vJoy devices {list} removed (code {})", "périphériques vJoy {list} retirés (code {})", out.status.code().unwrap_or(-1)));
     }
     let others: Vec<u32> = vjoy_configured_devices().into_iter().filter(|rid| crate::vjoy::slot_for_device(*rid).is_none()).collect();
-    if !others.is_empty() {
+    if !others.is_empty() && !all {
         let list = others.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
         log.push(trf!(
             "vJoy driver kept: vJoy {list} may be used by other software. Remove them with « Configure vJoy » if you don't need them, then uninstall again.",
@@ -394,11 +403,16 @@ pub fn uninstall_vjoy_elevated() -> Result<String, String> {
     Ok(log.join("\n"))
 }
 
-fn uninstall_vjoy() -> Result<String, String> {
+/// Autres périphériques vJoy que les nôtres (vJoy 1…), à signaler avant une désinstallation.
+pub fn other_vjoy_devices() -> Vec<u32> {
+    vjoy_configured_devices().into_iter().filter(|rid| crate::vjoy::slot_for_device(*rid).is_none()).collect()
+}
+
+fn uninstall_vjoy(all: bool) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let result = system::work_dir()?.join(crate::CLI_RESULT_FILE);
     let _ = std::fs::remove_file(&result);
-    let code = system::run_elevated(&exe, "--uninstall-vjoy", false)?;
+    let code = system::run_elevated(&exe, if all { "--uninstall-vjoy-all" } else { "--uninstall-vjoy" }, false)?;
     let text = std::fs::read_to_string(&result).unwrap_or_default();
     if code == 0 { Ok(text) } else { Err(text) }
 }
