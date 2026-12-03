@@ -238,6 +238,29 @@ impl App {
         }
     }
 
+    /// Où en est l'utilisateur, en une phrase (à droite des onglets).
+    fn status_line(&self) -> (String, Color32) {
+        let ov = &self.overview;
+        let wheels = (0..SLOTS).any(|n| self.engine.view(n).connected);
+        if !ov.ready() {
+            let steps = match ov.kind {
+                crate::gamedev::Kind::Vjoy => vec![ov.receiver == ReceiverState::Ready, ov.vjoy == VjoyState::Ready, ov.vjoy1 == Vjoy1State::Ready],
+                crate::gamedev::Kind::G920 => vec![ov.receiver == ReceiverState::Ready, ov.g920 == G920State::Ready],
+            };
+            let left = steps
+                .iter()
+                .filter(|ok| !**ok)
+                .count();
+            (trf!("Setup: {left} step(s) left", "Installation : il reste {left} étape(s)"), ORANGE)
+        } else if !self.engine.is_running() {
+            (tr!("Everything is installed. Start the bridge.", "Tout est installé. Démarrez le pont.").to_string(), ORANGE)
+        } else if !wheels {
+            (tr!("Ready. Turn on the wheel.", "Prêt. Allumez le volant.").to_string(), ORANGE)
+        } else {
+            (tr!("✔ All set. Launch your game!", "✔ Tout est prêt. Lancez votre jeu !").to_string(), GREEN)
+        }
+    }
+
     fn tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             for (tab, label) in [
@@ -259,6 +282,11 @@ impl App {
                     }
                 }
             }
+            // État général à droite, raccourci si la fenêtre est étroite.
+            let (text, color) = self.status_line();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(text).size(16.0).strong().color(color)).truncate());
+            });
         });
     }
 
@@ -273,28 +301,6 @@ impl App {
         let ov = self.overview.clone();
 
         egui::ScrollArea::vertical().show(ui, |ui| {
-            // Résumé en une phrase.
-            let (text, color) = if !ov.ready() {
-                let steps = match ov.kind {
-                    crate::gamedev::Kind::Vjoy => vec![ov.receiver == ReceiverState::Ready, ov.vjoy == VjoyState::Ready, ov.vjoy1 == Vjoy1State::Ready],
-                    crate::gamedev::Kind::G920 => vec![ov.receiver == ReceiverState::Ready, ov.g920 == G920State::Ready],
-                };
-                let left = steps
-                    .iter()
-                    .filter(|ok| !**ok)
-                    .count();
-                (trf!("Setup: {left} step(s) left", "Installation : il reste {left} étape(s)"), ORANGE)
-            } else if !self.engine.is_running() {
-                (tr!("Everything is installed. Start the bridge.", "Tout est installé. Démarrez le pont.").to_string(), ORANGE)
-            } else if wheels.is_empty() {
-                (tr!("Ready. Turn on the wheel.", "Prêt. Allumez le volant.").to_string(), ORANGE)
-            } else {
-                (tr!("✔ All set. Launch your game!", "✔ Tout est prêt. Lancez votre jeu !").to_string(), GREEN)
-            };
-            ui.add_space(6.0);
-            ui.label(RichText::new(text).size(22.0).strong().color(color));
-            ui.add_space(6.0);
-
             // Étape 1 : récepteur.
             let (lvl, title) = match ov.receiver {
                 ReceiverState::Ready => (Level::Ok, tr!("Wireless receiver", "Récepteur sans fil")),
@@ -955,8 +961,9 @@ impl App {
             if action.is_some() {
                 self.pending = action;
             }
+            let active = active_devices(&self.edit);
             let s = &mut self.edit;
-            ui.collapsing(RichText::new(tr!("Force feedback", "Retour de force")).strong(), |ui| {
+            section(ui, tr!("Force feedback", "Retour de force"), VJOY | G920, active, |ui| {
                 ui.add(egui::Slider::new(&mut s.max_force, 1..=127).text(tr!("force at 100 % from the game", "force pour 100 % du jeu")))
                     .on_hover_text(tr!("Wheel force when the game asks for 100 %. 127 = the wheel's maximum.", "Force du volant quand le jeu demande 100 %. 127 = maximum du volant."));
                 ui.add(egui::Slider::new(&mut s.min_force, 0..=40).text(tr!("minimum force", "force minimale")))
@@ -976,17 +983,18 @@ impl App {
                     ui.add(egui::Slider::new(&mut s.inertia_gain, 0.0..=2.0).text(tr!("inertia gain", "gain inertie")));
                 });
             });
-            ui.collapsing(RichText::new(tr!("Rumble", "Vibration")).strong(), |ui| {
+            section(ui, tr!("Rumble", "Vibration"), VJOY | G920, active, |ui| {
                 ui.checkbox(&mut s.periodic_rumble, tr!("Send the game's periodic effects to rumble", "Effets périodiques du jeu vers la vibration"))
                     .on_hover_text(tr!("Sine, square, triangle…: played by the rumble motors instead of the steering motor.", "Sinus, carré, triangle… : rendus par les moteurs de vibration plutôt que par le moteur de direction."));
                 ui.checkbox(&mut s.shock_rumble, tr!("Rumble pulse on impacts", "Impulsion de vibration sur les chocs"))
                     .on_hover_text(tr!("When the force rises or reverses suddenly (collision, kerb).", "Quand la force monte ou s'inverse brusquement (collision, vibreur)."));
-                ui.add(egui::Slider::new(&mut s.rumble_gain, 0.0..=1.0).text(tr!("strength", "intensité")));
+                // L'intensité s'applique aussi à la vibration de la manette XInput.
+                tagged(ui, VJOY | G920 | XINPUT, active, |ui| ui.add(egui::Slider::new(&mut s.rumble_gain, 0.0..=1.0).text(tr!("strength", "intensité"))));
                 ui.add(egui::Slider::new(&mut s.rumble_split_hz, 1.0..=200.0).text(tr!("low / high motor split (Hz)", "séparation grave / aigu (Hz)")));
                 ui.add(egui::Slider::new(&mut s.shock_threshold, 0.05..=1.0).text(tr!("impact threshold (fraction of force)", "seuil de choc (fraction de la force)")));
                 ui.add(egui::Slider::new(&mut s.shock_ms, 20..=1000).text(tr!("pulse length (ms)", "durée de l'impulsion (ms)")));
             });
-            ui.collapsing(RichText::new(tr!("Steering", "Direction")).strong(), |ui| {
+            section(ui, tr!("Steering", "Direction"), VJOY | G920 | XINPUT, active, |ui| {
                 ui.label(RichText::new(tr!(
                     "This wheel turns about 270°, many games expect 900°. Tell the application what the game expects: it then keeps a realistic ratio around the center and speeds it up near the stops so that full lock is still reached.",
                     "Ce volant tourne d'environ 270°, beaucoup de jeux attendent 900°. Indiquez ce que le jeu attend : l'application garde alors un rapport réaliste autour du centre et l'accélère près des butées pour atteindre quand même le braquage complet."
@@ -1013,17 +1021,23 @@ impl App {
                 ui.add(egui::Slider::new(&mut s.steering_deadzone, 0.0..=0.2).text(tr!("center dead zone", "zone morte au centre")));
                 steering_preview(ui, s, wheel_x);
             });
-            ui.collapsing(RichText::new(tr!("Pedals", "Pédales")).strong(), |ui| {
-                ui.radio_value(&mut s.pedal_mode, PedalMode::Separate, tr!("Separate: Y throttle, Z brake", "Séparées : Y accélérateur, Z frein"));
-                ui.radio_value(&mut s.pedal_mode, PedalMode::Combined, tr!("Combined on Y, centered at rest", "Combinées sur Y, centrées au repos"))
-                    .on_hover_text(tr!("For games or browsers that read vJoy as a gamepad and scroll menus when a pedal axis is at its minimum.", "Pour les jeux ou navigateurs qui lisent vJoy comme une manette et font défiler les menus quand un axe de pédale est au minimum."));
-                ui.checkbox(&mut s.pedal_invert, tr!("Released pedals at maximum", "Pédales relâchées au maximum"))
-                    .on_hover_text(tr!("Like most retail wheels.", "Comme la plupart des volants du commerce."));
-                ui.add(egui::Slider::new(&mut s.pedal_deadzone, 0.0..=0.3).text(tr!("dead zone at the start of travel", "zone morte en début de course")));
+            // Le G920 virtuel garde les pédales et les boutons d'un vrai G920, la manette XInput
+            // ceux du volant d'origine : ces réglages ne concernent que vJoy.
+            section(ui, tr!("Pedals", "Pédales"), 0, active, |ui| {
+                tagged(ui, VJOY, active, |ui| ui.radio_value(&mut s.pedal_mode, PedalMode::Separate, tr!("Separate: Y throttle, Z brake", "Séparées : Y accélérateur, Z frein")));
+                tagged(ui, VJOY, active, |ui| {
+                    ui.radio_value(&mut s.pedal_mode, PedalMode::Combined, tr!("Combined on Y, centered at rest", "Combinées sur Y, centrées au repos"))
+                        .on_hover_text(tr!("For games or browsers that read vJoy as a gamepad and scroll menus when a pedal axis is at its minimum.", "Pour les jeux ou navigateurs qui lisent vJoy comme une manette et font défiler les menus quand un axe de pédale est au minimum."))
+                });
+                tagged(ui, VJOY, active, |ui| {
+                    ui.checkbox(&mut s.pedal_invert, tr!("Released pedals at maximum", "Pédales relâchées au maximum"))
+                        .on_hover_text(tr!("Like most retail wheels. The virtual G920 always behaves like a real G920.", "Comme la plupart des volants du commerce. Le G920 virtuel se comporte toujours comme un vrai G920."))
+                });
+                tagged(ui, VJOY | G920 | XINPUT, active, |ui| ui.add(egui::Slider::new(&mut s.pedal_deadzone, 0.0..=0.3).text(tr!("dead zone at the start of travel", "zone morte en début de course"))));
             });
-            ui.collapsing(RichText::new(tr!("Buttons", "Boutons")).strong(), |ui| {
+            section(ui, tr!("Buttons", "Boutons"), VJOY, active, |ui| {
                 ui.radio_value(&mut s.button_layout, ButtonLayout::G920, tr!("Logitech G920 order (A, B, X, Y, RB, LB, Start, Back, RS, LS, Guide)", "Ordre Logitech G920 (A, B, X, Y, RB, LB, Start, Back, RS, LS, Guide)"))
-                    .on_hover_text(tr!("An order many games know.", "Un ordre que beaucoup de jeux connaissent."));
+                    .on_hover_text(tr!("An order many games know. The virtual G920 and the XInput controller always use their own layout.", "Un ordre que beaucoup de jeux connaissent. Le G920 virtuel et la manette XInput gardent toujours leur propre disposition."));
                 ui.radio_value(&mut s.button_layout, ButtonLayout::Gamepad, tr!("Gamepad order (A, B, X, Y, LB, RB, Back, Start, LS, RS, Guide)", "Ordre manette (A, B, X, Y, LB, RB, Back, Start, LS, RS, Guide)"));
             });
             ui.separator();
@@ -1229,20 +1243,88 @@ fn level_icon(level: Level) -> (&'static str, Color32) {
     }
 }
 
+// ---------------------------------------------------------------- Étiquettes des réglages
+
+/// Périphériques auxquels s'applique un réglage (masque de bits).
+const VJOY: u8 = 1;
+const G920: u8 = 2;
+const XINPUT: u8 = 4;
+
+/// Périphériques utilisés par le profil : vJoy ou G920, plus la manette XInput si activée.
+fn active_devices(s: &Settings) -> u8 {
+    let device = match s.virtual_device {
+        crate::gamedev::Kind::Vjoy => VJOY,
+        crate::gamedev::Kind::G920 => G920,
+    };
+    device | if s.xinput_pad { XINPUT } else { 0 }
+}
+
+/// Étiquettes « vJoy », « G920 », « XInput » : pleine si le profil utilise ce périphérique,
+/// en contour sinon.
+fn device_tags(ui: &mut egui::Ui, mask: u8, active: u8) {
+    for (bit, name, color) in [(VJOY, "vJoy", BLUE), (G920, "G920", GREEN), (XINPUT, "XInput", Color32::from_rgb(150, 100, 200))] {
+        if mask & bit == 0 {
+            continue;
+        }
+        let on = active & bit != 0;
+        let weak = ui.visuals().weak_text_color();
+        egui::Frame::new()
+            .fill(if on { color } else { Color32::TRANSPARENT })
+            .stroke(egui::Stroke::new(1.0, if on { color } else { weak }))
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::symmetric(5, 0))
+            .show(ui, |ui| ui.label(RichText::new(name).small().color(if on { Color32::WHITE } else { weak })))
+            .response
+            .on_hover_text(if on {
+                trf!("Applies to {name}, used by this profile", "S'applique à {name}, utilisé par ce profil")
+            } else {
+                trf!("Applies to {name}, not used by this profile", "S'applique à {name}, non utilisé par ce profil")
+            });
+    }
+}
+
+/// Section repliable des réglages, avec les périphériques concernés à côté du titre.
+fn section(ui: &mut egui::Ui, title: &str, mask: u8, active: u8, body: impl FnOnce(&mut egui::Ui)) {
+    let id = ui.make_persistent_id(("section", title));
+    egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+        .show_header(ui, |ui| {
+            ui.label(RichText::new(title).strong());
+            device_tags(ui, mask, active);
+        })
+        .body(body);
+}
+
+/// Réglage suivi de ses étiquettes ; grisé s'il ne concerne aucun périphérique du profil.
+fn tagged<R>(ui: &mut egui::Ui, mask: u8, active: u8, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        let r = ui.add_enabled_ui(mask & active != 0, add);
+        r.response.on_disabled_hover_text(tr!("No effect with the devices used by this profile", "Sans effet avec les périphériques utilisés par ce profil"));
+        device_tags(ui, mask, active);
+        r.inner
+    })
+    .inner
+}
+
 /// Carte d'une étape de l'installation : numéro, état, titre, explication, actions.
+/// Une étape terminée (ou facultative et inactive) tient sur une ligne : ses détails et ses
+/// boutons se déplient avec le triangle. Une étape qui demande une action reste ouverte.
 fn step_card(ui: &mut egui::Ui, n: u32, level: Level, title: &str, text: &str, body: impl FnOnce(&mut egui::Ui)) {
     let (icon, color) = level_icon(level);
+    let folded = matches!(level, Level::Ok | Level::Info);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{n}")).size(20.0).strong().weak());
-            ui.label(RichText::new(icon).size(20.0).color(color));
-            ui.label(RichText::new(title).size(17.0).strong());
-        });
-        ui.label(RichText::new(text).color(color));
-        body(ui);
+        // L'état replié/déplié repart de son défaut quand l'étape change d'état.
+        let id = ui.make_persistent_id(("step", n, folded));
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, !folded)
+            .show_header(ui, |ui| {
+                ui.label(RichText::new(format!("{n}")).size(18.0).strong().weak());
+                ui.label(RichText::new(icon).size(18.0).color(color));
+                ui.label(RichText::new(title).size(16.0).strong());
+                ui.add(egui::Label::new(RichText::new(text).color(color)).truncate());
+            })
+            .body(|ui| body(ui));
     });
-    ui.add_space(6.0);
+    ui.add_space(4.0);
 }
 
 fn wheel_card(ui: &mut egui::Ui, n: usize, v: &SlotView) {
