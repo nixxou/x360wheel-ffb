@@ -1,79 +1,80 @@
 # x360wheel-ffb
 
-Le volant Xbox 360 Wireless Racing Wheel de Microsoft (WRW01) a un vrai moteur de retour de force, mais sous Windows le pilote officiel ne s'en sert que pour vibrer. Ce programme le récupère : il parle directement au volant par le récepteur sans fil pour PC, présente aux jeux un volant virtuel, et renvoie au vrai volant les effets que le jeu demande.
+The Microsoft Xbox 360 Wireless Racing Wheel (WRW01) has a real force feedback motor, but on Windows the official driver only uses it for rumble. This program gets it back: it talks to the wheel directly through the Xbox 360 wireless receiver for PC, shows games a virtual wheel, and sends the effects the game asks for back to the real wheel.
 
-Testé avec LibreCorsa et joy.cpl sur Windows 10. Pas encore essayé sur un gros jeu du commerce, les retours sont bienvenus.
+**This is experimental.** It has been tested on one wheel, on Windows 10, with LibreCorsa and joy.cpl, and that's about it. Expect rough edges, and expect to spend some time in the Settings tab: the default force feedback values are a starting point, not a tuned setup, and you will probably have to adjust strength, smoothing, auto-centering and the per-effect gains to get something that feels right in your game. If you find settings that work well for a game, please share them.
 
-## Ce qu'il faut
+## What you need
 
-- Le volant **avec son bloc secteur**. Sur piles, il n'y a pas de retour de force.
-- Le récepteur sans fil Xbox 360 pour Windows (USB `045E:0719`). Je n'ai pas essayé de clone.
-- Windows 64 bits. Testé sous Windows 10 seulement.
-- Pour compiler : Rust (`cargo`).
+- The wheel **with its power supply**. On batteries there is no force feedback.
+- The Xbox 360 wireless receiver for Windows (USB `045E:0719`). I haven't tried any clone receiver.
+- 64-bit Windows. Only tested on Windows 10.
+- Rust (`cargo`) to build it.
 
-## Compiler et lancer
+## Build and run
 
 ```
 cargo build --release
 target\release\x360wheel-ffb.exe
 ```
 
-L'interface est en anglais ; le français se choisit dans Settings → Application.
+The interface is in English by default. French can be picked in Settings → Application.
 
-## Première installation
+## First-time setup
 
-Tout se fait depuis l'onglet Accueil, dans l'ordre affiché.
+Everything happens in the Home tab, in the order shown there.
 
-**1. Le récepteur.** Il doit passer du pilote Xbox de Windows au pilote WinUSB, sinon le programme ne peut pas lui parler. Le bouton « Installer le pilote WinUSB » utilise le WinUSB fourni avec Windows : rien n'est téléchargé et aucun certificat n'est ajouté. Si le programme n'arrive pas à ouvrir le récepteur juste après, débranchez-le et rebranchez-le. Zadig reste proposé en secours.
+**1. The receiver.** It has to move from the Windows Xbox driver to the WinUSB driver, otherwise the program can't talk to it. The "Install the WinUSB driver" button uses the WinUSB driver that ships with Windows: nothing is downloaded and no certificate is added. If the program can't open the receiver right after that, unplug it and plug it back in. Zadig is still offered as a fallback.
 
-Tant que WinUSB est en place, les manettes Xbox 360 sans fil ne marchent plus normalement. Le bouton « Revenir au pilote Microsoft » remet tout comme avant.
+While WinUSB is on the receiver, Xbox 360 wireless controllers stop working normally. "Restore the Microsoft driver" puts everything back.
 
-**2. Le volant que voient les jeux.** Deux choix :
+**2. The wheel games see.** Two options:
 
-- **vJoy** : un volant générique, sans rien de spécial à faire. C'est le choix par défaut. vJoy 2.2.2 est livré avec le programme (pilote signé par Microsoft, fichiers d'origine dans `third_party/vjoy`) et s'installe en un clic, sans assistant. Le programme utilise les périphériques vJoy 11 à 14, un par volant, pour laisser vJoy 1 à 10 aux autres logiciels. Les jeux ne connaissent pas sa rotation : réglez-la dans le jeu.
-- **Logitech G920 virtuel** : le volant se présente comme un G920, que beaucoup de jeux reconnaissent tout seuls, et annonce sa vraie rotation de 270°. C'est plus récent et moins testé. Il faut le pilote WinUHid, à compiler soi-même (`tools/build-winuhid.ps1`, Visual Studio et WDK), le mode test de Windows pour l'installer, et le programme doit tourner en administrateur. Les boutons pour activer ou désactiver le mode test sont dans l'application.
+- **vJoy**: a generic wheel, nothing special to set up. This is the default. vJoy 2.2.2 ships with the program (driver signed by Microsoft, original files in `third_party/vjoy`) and installs in one click, without its wizard. The program uses vJoy devices 11 to 14, one per wheel, and leaves vJoy 1 to 10 alone for other software. Games don't know its rotation, so set it in the game.
+- **Virtual Logitech G920**: the wheel shows up as a G920, which a lot of games recognize on their own, and reports its real 270° rotation. It's newer and has seen even less testing. It needs the WinUHid driver, which you have to build yourself (`tools/build-winuhid.ps1`, Visual Studio and the WDK), Windows test mode to install it, and the program has to run as administrator. The buttons to turn test mode on and off are in the app.
 
-Le choix se fait par profil, donc on peut prendre vJoy pour un jeu et le G920 pour un autre.
+The choice is per profile, so you can use vJoy for one game and the G920 for another.
 
-**3. Le volant.** Appuyez sur le bouton Guide pour l'allumer, puis tournez-le un peu : il ne se signale que quand quelque chose bouge.
+**3. The wheel.** Press the Guide button to turn it on, then move it a bit: it only reports when something changes.
 
-## Réglages
+## Tuning
 
-Les autres onglets :
+The other tabs:
 
-- **Activité** : angle, pédales, boutons, force envoyée et effets demandés par le jeu, en direct.
-- **Réglages** : force maximale et minimale, lissage, autocentrage, effets transmis et leur intensité, vibration en renfort de certains effets, rotation, courbe de direction, pédales, ordre des boutons. Tout s'applique sans redémarrer.
-- **Tests des effets** : pour sentir chaque effet sans lancer de jeu.
-- **Profils** : un jeu de réglages par jeu.
-- **Journal** : connexions, erreurs, actions. Aussi dans `%LOCALAPPDATA%\x360wheel-ffb\journal.log`.
+- **Activity**: wheel angle, pedals, buttons, the force being sent and the effects the game requests, live. Useful to see what a game actually does.
+- **Settings**: maximum and minimum force, smoothing, auto-centering, which effects are passed through and how strong each one is, optional rumble to reinforce some effects, rotation, steering curve, pedals, button order. Changes apply immediately, no restart needed.
+- **Effect tests**: feel each effect without starting a game.
+- **Profiles**: one set of settings per game.
+- **Log**: connections, errors and actions. Also written to `%LOCALAPPDATA%\x360wheel-ffb\journal.log`.
 
-Les réglages sont dans `%APPDATA%\x360wheel-ffb\config.toml`.
+Settings are stored in `%APPDATA%\x360wheel-ffb\config.toml`.
 
-Le volant tourne vraiment, gardez les mains dessus pendant les tests. Chaque effet a une durée limitée à environ 4,5 s et le programme le relance tant qu'il tourne : s'il plante, le volant s'arrête de lui-même. En quittant, la force est remise à zéro et l'autocentrage rétabli.
+The wheel really turns, so keep your hands on it when testing. Every effect is sent with a limited duration (about 4.5 s) and the program keeps renewing it while it runs: if it crashes, the wheel stops by itself. On exit, the force is set back to zero and auto-centering is restored.
 
-## Le protocole
+## Protocol notes
 
-Le point de départ, ce sont les notes du projet Linux [X360TrueWireless](https://github.com/NewAbbreviations950/X360TrueWireless/blob/main/docs/protocol.md). Je n'en ai pas repris de code, seulement le protocole qu'elles décrivent. Ce qui suit a été mesuré sur mon volant, et ne colle pas toujours à ces notes :
+The starting point was the notes from the Linux project [X360TrueWireless](https://github.com/NewAbbreviations950/X360TrueWireless/blob/main/docs/protocol.md). No code was taken from it, only the protocol it describes. What follows was measured on my wheel and doesn't always match those notes:
 
-- Le voyant joueur (`00 00 08 46+slot`) est obligatoire : sans lui, le volant n'envoie presque rien. La demande de présence `08 00 0f c0` le fait se reconnecter et lui fait perdre son numéro, donc mieux vaut l'éviter et repérer le volant à son trafic.
-- Rapports d'état `00 01 00 X0 .. 02 …` : l'octet 3 change pendant le retour de force (f0, 80, a0). Angle en octets 10-11 (signé), frein octet 8, accélérateur octet 9, boutons octets 6-7.
-- Un effet lancé avec la durée `ff` dure environ 4,5 s. Pour le prolonger, il faut l'arrêter (`0b 04`) puis le relancer (`0b 08`) ; un simple relancement ne suffit pas.
-- Autocentrage : `00 00 0b 10` le coupe, `00 00 0b 20` le remet. Gain global : `00 00 0b 7f`.
-- Vibration : `00 01 0f c0 00 AA GG`, AA pour le moteur aigu, GG pour le grave.
-- vJoy 2.2.2 transmet la force sur 16 bits signés sans étendre le signe : −2500 arrive en 63036. En DirectInput, une force constante négative tire à droite.
+- The player LED command (`00 00 08 46+slot`) is required: without it the wheel sends almost nothing. The presence request `08 00 0f c0` makes the wheel reconnect and lose its player number, so it's better to avoid it and detect the wheel from its traffic.
+- State reports look like `00 01 00 X0 .. 02 …`, and byte 3 changes during force feedback (f0, 80, a0). Angle in bytes 10-11 (signed), brake in byte 8, throttle in byte 9, buttons in bytes 6-7.
+- An effect started with duration `ff` lasts about 4.5 s. To keep it going it has to be stopped (`0b 04`) and started again (`0b 08`); starting it again alone doesn't reset the timer.
+- Auto-centering: `00 00 0b 10` turns it off, `00 00 0b 20` turns it back on. Global gain: `00 00 0b 7f`.
+- Rumble: `00 01 0f c0 00 AA GG`, AA for the high-frequency motor, GG for the low one.
+- vJoy 2.2.2 passes the force as a signed 16-bit value without sign extension: −2500 arrives as 63036. In DirectInput, a negative constant force pulls to the right.
 
-Le détail du G920 virtuel (descripteur, effets PID, HID++) est dans `docs/virtual-g920.md`.
+Details on the virtual G920 (descriptor, PID effects, HID++) are in `docs/virtual-g920.md` (in French for now).
 
-## Le prototype Python
+## The Python prototype
 
-Le premier pont, en Python, est toujours là (`x360wheel_bridge.py`, avec `pip install -r requirements.txt`). Il ne gère que vJoy et se configure en ligne de commande (`--help`). Les scripts de `experiments/` sont ceux qui ont servi à trouver le protocole.
+The first bridge, written in Python, is still here (`x360wheel_bridge.py`, with `pip install -r requirements.txt`). It only supports vJoy and is configured from the command line (`--help`). The scripts in `experiments/` are the ones used to work out the protocol.
 
-## Ce qui reste à faire
+## Still to do
 
-- Vérifier en jeu le sens et la force des effets de condition (ressort, amortisseur, friction, inertie).
-- Confirmer l'ordre de quelques boutons du G920 virtuel (View/Menu, LS/RS) avec un jeu qui affiche son profil G920.
-- Choisir le profil automatiquement selon le jeu lancé.
+- Check in real games the direction and strength of condition effects (spring, damper, friction, inertia).
+- Confirm the order of a few buttons on the virtual G920 (View/Menu, LS/RS) with a game that shows its G920 layout.
+- Better default force feedback settings, ideally per game, based on feedback.
+- Pick the profile automatically based on the running game.
 
-## Licence
+## License
 
-Pas encore choisie. Une partie du code du G920 virtuel vient de SteeringWheelEmulator, sous licence non commerciale, et ça devra être pris en compte. vJoy, WinUHid et le code issu d'OpenFFBoard sont sous licence MIT. Le détail est dans `NOTICE.md`.
+Not decided yet. Part of the virtual G920 code comes from SteeringWheelEmulator, which has a non-commercial license, and that will have to be taken into account. vJoy, WinUHid and the code derived from OpenFFBoard are MIT. Details in `NOTICE.md` (in French).
