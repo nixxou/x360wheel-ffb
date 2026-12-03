@@ -144,18 +144,36 @@ impl Engine {
                 drop(old);
             }
         }
-        if changed_device && self.is_running() {
-            self.close_oem();
-            self.open_oem();
-        }
-        if changed_device && crate::system::is_elevated() {
-            match self.settings.lock().unwrap().virtual_device {
-                // Retour en mode vJoy : vJoy retiré par les sessions G920 remis.
-                gamedev::Kind::Vjoy if crate::setup::vjoy_hidden() => crate::setup::restore_our_vjoy(),
-                // Mode G920 choisi : vJoy retiré tout de suite, pas seulement au démarrage du pont.
-                gamedev::Kind::G920 => crate::setup::hide_our_vjoy(),
-                _ => {}
-            }
+        if changed_device {
+            // Changement de mode, dans l'ordre : arrêt du pont, vJoy retiré (G920) ou remis
+            // (vJoy), puis redémarrage du pont qui crée le nouveau périphérique et, en G920,
+            // inscrit le pilote d'effets. Dans un fil à part : l'interface ne se fige pas.
+            let kind = self.settings.lock().unwrap().virtual_device;
+            let running = self.is_running();
+            let me = self.me.upgrade();
+            std::thread::spawn(move || {
+                if running {
+                    if let Some(e) = &me {
+                        e.stop();
+                    }
+                }
+                if crate::system::is_elevated() {
+                    match kind {
+                        gamedev::Kind::G920 => crate::setup::hide_our_vjoy_now(),
+                        gamedev::Kind::Vjoy if crate::setup::vjoy_hidden() => {
+                            if let Err(e) = crate::setup::restore_our_vjoy_now() {
+                                journal::push(e);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if running {
+                    if let Some(e) = &me {
+                        let _ = e.start();
+                    }
+                }
+            });
         }
         if changed_device {
             // Autre périphérique de jeu : on ferme l'actuel, le nouveau s'ouvre au prochain rapport.

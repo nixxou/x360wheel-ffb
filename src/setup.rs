@@ -417,7 +417,12 @@ fn run_vjoy_config(args: &[String]) -> i32 {
 /// envoie ses effets. Les numéros retirés sont notés pour être recréés, même après un plantage.
 /// vJoy 1 à 10 ne sont pas touchés (autres logiciels).
 pub fn hide_our_vjoy() {
-    std::thread::spawn(|| {
+    std::thread::spawn(hide_our_vjoy_now);
+}
+
+/// [`hide_our_vjoy`] en attendant la fin.
+pub fn hide_our_vjoy_now() {
+    {
         let _g = VJOY_SESSION.lock().unwrap_or_else(|e| e.into_inner());
         let f = vjoy_hidden_file();
         let note = std::fs::read_to_string(&f).unwrap_or_default();
@@ -461,7 +466,7 @@ pub fn hide_our_vjoy() {
                 Err(e) => crate::journal::push(trf!("vJoy device not disabled: {e}", "Périphérique vJoy non désactivé : {e}")),
             }
         }
-    });
+    }
 }
 
 /// Des vJoy ont été retirés par une session G920 et pas encore remis.
