@@ -179,6 +179,9 @@ pub enum Incoming {
     State(WheelState),
     /// Accusé de réception `00 00 00 9S CC`, S = statut.
     Ack(u8),
+    /// Réponse à une commande démarrer/arrêter (`0b`) : `00 00 00 aS CC`, S alterne 0 / 8
+    /// (bit de séquence, d'après X360TrueWireless).
+    OpAck,
     /// Liaison (re)faite : `00 0f …`.
     Link,
     /// Entrées non transmises : `00 f8 …` (le volant n'a pas de numéro de joueur).
@@ -206,6 +209,9 @@ pub fn parse(data: &[u8]) -> Incoming {
         }
         if data[3] & 0xf0 == 0x90 {
             return Incoming::Ack(data[3] & 0x0f);
+        }
+        if data[3] & 0xf0 == 0xa0 {
+            return Incoming::OpAck;
         }
     }
     if data.len() >= 2 && data[0] == 0x00 {
@@ -244,6 +250,13 @@ mod tests {
         assert_eq!(constant(1, -60)[6], 0xc4);
         assert_eq!(rumble(0x80, 0x10)[5..7], [0x80, 0x10]);
         assert_eq!(device(AUTOCENTER_OFF)[..4], [0, 0, 0x0b, 0x10]);
+    }
+
+    #[test]
+    fn op_ack() {
+        assert_eq!(parse(&[0, 0, 0, 0xa0, 0xc0, 0, 0, 0, 0, 0, 0, 0]), Incoming::OpAck);
+        assert_eq!(parse(&[0, 0, 0, 0xa8, 0xdf, 0, 0, 0, 0, 0, 0, 0]), Incoming::OpAck);
+        assert_eq!(parse(&[0, 0, 0, 0x94, 0x12, 0, 0, 0, 0, 0, 0, 0]), Incoming::Ack(4));
     }
 
     #[test]

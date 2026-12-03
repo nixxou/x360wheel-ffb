@@ -60,6 +60,7 @@ pub struct SlotView {
     pub rumble: (u8, u8),
     pub autocenter_off: bool,
     pub rejects: u32,
+    pub swap_resends: u32,
     pub created: u32,
     pub effects: Vec<(u8, GameEffect)>,
     pub counts: Vec<(&'static str, u64)>,
@@ -301,6 +302,7 @@ impl Engine {
                     }
                     s.driver.on_ack(status);
                 }
+                Incoming::OpAck => s.driver.on_op_ack(),
                 Incoming::Link => {
                     // Le volant a refait sa liaison : mémoire d'effets vide, plus de numéro de joueur.
                     s.driver.reset_link();
@@ -492,6 +494,7 @@ impl Engine {
             rumble: s.driver.rumble,
             autocenter_off: s.driver.autocenter_off(),
             rejects: s.driver.rejects,
+            swap_resends: s.driver.swap_resends,
             created: s.driver.created_count,
             effects: s.game.effects.iter().map(|(k, v)| (*k, v.clone())).collect(),
             counts: s.game.counts.iter().map(|(k, v)| (*k, *v)).collect(),

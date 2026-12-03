@@ -19,6 +19,9 @@ use crate::vjoy::{self, Ffb};
 
 const REFRESH: Duration = Duration::from_secs(2);
 const STOP_AFTER_ZERO: Duration = Duration::from_millis(500);
+/// Délai d'attente de la confirmation d'une relance, et nombre de renvois au plus.
+const SWAP_ACK_TIMEOUT: Duration = Duration::from_millis(150);
+const SWAP_RETRIES: u8 = 3;
 
 /// Index des effets sur le volant.
 const IDX_CONSTANT: u8 = 1;
@@ -434,6 +437,10 @@ pub struct WheelDriver {
     last_wanted: f32,
     shock_until: Option<Instant>,
     shock_level: f32,
+    /// Relances (permutations) en attente de confirmation : paquet, envoi, renvois faits.
+    pending_swaps: Vec<(Packet, Instant, u8)>,
+    /// Relances renvoyées faute de confirmation.
+    pub swap_resends: u32,
     /// Dernière force envoyée, -127 à 127.
     pub output: i8,
     pub rumble: (u8, u8),
@@ -455,6 +462,8 @@ impl Default for WheelDriver {
             last_wanted: 0.0,
             shock_until: None,
             shock_level: 0.0,
+            pending_swaps: Vec::new(),
+            swap_resends: 0,
             output: 0,
             rumble: (0, 0),
             rejects: 0,
@@ -482,9 +491,11 @@ impl WheelDriver {
     pub fn reset_link(&mut self) {
         let rejects = self.rejects;
         let created = self.created_count;
+        let resends = self.swap_resends;
         *self = WheelDriver::default();
         self.rejects = rejects;
         self.created_count = created;
+        self.swap_resends = resends;
     }
 
     pub fn on_ack(&mut self, status: u8) {
@@ -493,7 +504,31 @@ impl WheelDriver {
             // Effet perdu (volant réinitialisé ?) : on le recréera.
             self.constant = WheelEffect::default();
             self.conditions = [WheelEffect::default(); 4];
+            self.pending_swaps.clear();
         }
+    }
+
+    /// Le volant a confirmé une commande démarrer/arrêter : la plus ancienne relance en attente
+    /// est arrivée. Renvoyer une relance arrivée est sans effet (démarrer un effet qui joue ne le
+    /// prolonge pas, arrêter un effet arrêté ne fait rien), donc une confirmation mal attribuée
+    /// ne coûte au pire qu'un renvoi inutile.
+    pub fn on_op_ack(&mut self) {
+        if !self.pending_swaps.is_empty() {
+            self.pending_swaps.remove(0);
+        }
+    }
+
+    /// Relances non confirmées à temps : renvoyées, au plus `SWAP_RETRIES` fois.
+    fn resend_swaps(&mut self, now: Instant, out: &mut Vec<Packet>) {
+        for (p, sent, tries) in self.pending_swaps.iter_mut() {
+            if now - *sent >= SWAP_ACK_TIMEOUT {
+                out.push(*p);
+                *sent = now;
+                *tries += 1;
+                self.swap_resends += 1;
+            }
+        }
+        self.pending_swaps.retain(|&(_, _, tries)| tries < SWAP_RETRIES);
     }
 
     fn ensure(&mut self, which: Option<usize>, out: &mut Vec<Packet>) {
@@ -529,6 +564,13 @@ impl WheelDriver {
             out.push(protocol::device(if want_off { protocol::AUTOCENTER_OFF } else { protocol::AUTOCENTER_ON }));
             self.autocenter_off = Some(want_off);
         }
+
+        if s.confirm_refresh {
+            self.resend_swaps(now, out);
+        } else {
+            self.pending_swaps.clear();
+        }
+        let swaps_before = out.len();
 
         // --- Force constante ---
         let mut wanted = t.force * s.max_force as f32;
@@ -582,6 +624,14 @@ impl WheelDriver {
                     self.conditions[i].playing = false;
                 }
                 None => {}
+            }
+        }
+
+        if s.confirm_refresh {
+            for p in &out[swaps_before..] {
+                if p[4] == 0x0b && p[5] == 0x18 {
+                    self.pending_swaps.push((*p, now, 0));
+                }
             }
         }
 
@@ -945,5 +995,56 @@ mod tests {
         let mut out = Vec::new();
         d.shutdown(&mut out);
         assert_eq!(hex(&out)[0], "00 00 0b 03 00 00 00 00 00 00 00 00");
+    }
+
+    #[test]
+    fn unconfirmed_refresh_is_resent_when_enabled() {
+        let s = Settings { slew: 0.0, confirm_refresh: true, ..Default::default() };
+        let g = &mut constant_game(-5000);
+        let mut d = WheelDriver::default();
+        let t0 = Instant::now();
+        let mut out = Vec::new();
+        d.tick(t0, &g.targets(t0, &s), true, &s, &mut out);
+        let t1 = t0 + Duration::from_millis(2100);
+        d.tick(t1, &g.targets(t1, &s), true, &s, &mut out);
+        let swap = "00 01 0f c0 0b 18 00 06 01 00 00 00".to_string();
+        // Pas de confirmation après 150 ms : renvoyée.
+        out.clear();
+        let t2 = t1 + Duration::from_millis(160);
+        d.tick(t2, &g.targets(t2, &s), true, &s, &mut out);
+        assert_eq!(hex(&out), [swap.clone()]);
+        assert_eq!(d.swap_resends, 1);
+        // Confirmée : plus rien.
+        d.on_op_ack();
+        out.clear();
+        let t3 = t2 + Duration::from_millis(400);
+        d.tick(t3, &g.targets(t3, &s), true, &s, &mut out);
+        assert!(out.is_empty());
+
+        // Sans l'option, jamais de renvoi.
+        let s = Settings { confirm_refresh: false, ..s };
+        let t4 = t3 + Duration::from_millis(2000);
+        d.tick(t4, &g.targets(t4, &s), true, &s, &mut out);
+        out.clear();
+        let t5 = t4 + Duration::from_millis(300);
+        d.tick(t5, &g.targets(t5, &s), true, &s, &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn refresh_resend_gives_up_after_three_tries() {
+        let s = Settings { slew: 0.0, confirm_refresh: true, ..Default::default() };
+        let g = &mut constant_game(-5000);
+        let mut d = WheelDriver::default();
+        let t0 = Instant::now();
+        let mut out = Vec::new();
+        d.tick(t0, &g.targets(t0, &s), true, &s, &mut out);
+        let t1 = t0 + Duration::from_millis(2100);
+        d.tick(t1, &g.targets(t1, &s), true, &s, &mut out);
+        for k in 1..=5 {
+            let t = t1 + Duration::from_millis(160 * k);
+            d.tick(t, &g.targets(t, &s), true, &s, &mut out);
+        }
+        assert_eq!(d.swap_resends, 3);
     }
 }

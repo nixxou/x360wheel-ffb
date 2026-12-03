@@ -974,6 +974,11 @@ impl App {
                     .on_hover_text(tr!("Turn on if the wheel pulls the wrong way in a game.", "À activer si le volant tire du mauvais côté dans un jeu."));
                 ui.checkbox(&mut s.keep_autocenter, tr!("Keep the wheel's auto-centering", "Garder l'autocentrage du volant"))
                     .on_hover_text(tr!("By default it is turned off while the game has effects: the game centers the wheel.", "Par défaut, il est coupé tant que le jeu a des effets : c'est le jeu qui centre le volant."));
+                ui.checkbox(&mut s.confirm_refresh, tr!("Resend unconfirmed effect refreshes", "Renvoyer les relances d'effet non confirmées"))
+                    .on_hover_text(tr!(
+                        "Every 2 s the application refreshes the playing effects so that they do not end. If the wheel does not confirm a refresh (packet lost over the radio), it is sent again, up to 3 times. Without it, a lost refresh can drop the force for up to 2 s.",
+                        "Toutes les 2 s, l'application relance les effets en cours pour qu'ils ne s'arrêtent pas. Si le volant ne confirme pas une relance (paquet perdu en radio), elle est renvoyée, jusqu'à 3 fois. Sans cette option, une relance perdue peut couper la force jusqu'à 2 s."
+                    ));
                 ui.checkbox(&mut s.constant_enabled, tr!("Send constant force and ramp", "Transmettre la force constante et la rampe"));
                 ui.checkbox(&mut s.conditions_enabled, tr!("Send spring, damper, friction, inertia", "Transmettre ressort, amortisseur, friction, inertie"));
                 ui.add_enabled_ui(s.conditions_enabled, |ui| {
@@ -1414,7 +1419,13 @@ fn wheel_card(ui: &mut egui::Ui, n: usize, v: &SlotView) {
         if !v.conditions_playing.is_empty() {
             ui.label(trf!("Active conditions: {}", "Conditions actives : {}", v.conditions_playing.join(", ")));
         }
-        ui.label(trf!("Effects created on the wheel: {}   Rejected: {}", "Effets créés sur le volant : {}   Rejets : {}", v.created, v.rejects));
+        ui.label(trf!(
+            "Effects created on the wheel: {}   Rejected: {}   Refreshes resent: {}",
+            "Effets créés sur le volant : {}   Rejets : {}   Relances renvoyées : {}",
+            v.created,
+            v.rejects,
+            v.swap_resends
+        ));
     });
 
     Plot::new(format!("plot{n}"))

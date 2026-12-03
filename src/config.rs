@@ -37,6 +37,8 @@ pub struct Settings {
     pub invert: bool,
     /// Garder l'autocentrage du volant même quand un jeu a des effets.
     pub keep_autocenter: bool,
+    /// Renvoyer la relance d'un effet si le volant ne l'a pas confirmée (paquet perdu en radio).
+    pub confirm_refresh: bool,
     /// Transmettre la force constante et la rampe.
     pub constant_enabled: bool,
     /// Transmettre les effets de condition (ressort, amortisseur, friction, inertie).
@@ -105,6 +107,7 @@ impl Default for Settings {
             slew: 1000.0,
             invert: false,
             keep_autocenter: false,
+            confirm_refresh: false,
             constant_enabled: true,
             conditions_enabled: true,
             spring_gain: 1.0,
