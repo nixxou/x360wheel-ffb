@@ -95,6 +95,36 @@ pub fn pdo_names(fragment: &str) -> Vec<String> {
     out
 }
 
+/// Donne `name` (FriendlyName et DeviceDesc) aux périphériques présents dont un identifiant
+/// matériel contient `fragment`. Renvoie le nombre de périphériques nommés (déjà nommés compris).
+pub fn set_names(fragment: &str, name: &str) -> usize {
+    let frag = fragment.to_ascii_uppercase();
+    let value: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let bytes = (value.len() * 2) as u32;
+    let mut n = 0;
+    unsafe {
+        let set = SetupDiGetClassDevsW(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), DIGCF_ALLCLASSES | DIGCF_PRESENT);
+        if set == -1 {
+            return 0;
+        }
+        let set = DevInfo(set);
+        let mut dev = SP_DEVINFO_DATA { cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
+        let mut i = 0;
+        while SetupDiEnumDeviceInfo(set.0, i, &mut dev) != 0 {
+            i += 1;
+            if !hardware_ids(set.0, &dev).iter().any(|id| id.to_ascii_uppercase().contains(&frag)) {
+                continue;
+            }
+            let ok1 = SetupDiSetDeviceRegistryPropertyW(set.0, &mut dev, SPDRP_FRIENDLYNAME, value.as_ptr() as *const u8, bytes) != 0;
+            let ok2 = SetupDiSetDeviceRegistryPropertyW(set.0, &mut dev, SPDRP_DEVICEDESC, value.as_ptr() as *const u8, bytes) != 0;
+            if ok1 || ok2 {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// Résultat d'une activation ou d'une désactivation.
 #[derive(Debug, PartialEq)]
 pub enum Toggle {

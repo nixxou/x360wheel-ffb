@@ -142,10 +142,12 @@ impl G920Device {
                 descriptor: &descriptor,
                 instance_id: &instance,
                 container_id: crate::g920::container_id(slot),
+                hardware_ids: &[crate::g920::HARDWARE_ID],
             },
             handler,
         )?;
         crate::journal::push(trf!("Virtual G920 P{} created", "G920 virtuel J{} créé", slot + 1));
+        crate::g920::name_nodes_later();
         Ok(G920Device { dev, slot, last: std::sync::Mutex::new([0; 10]) })
     }
 

@@ -171,6 +171,8 @@ pub struct Config<'a> {
     /// Indispensable : avec un identifiant vide, Chrome (WebHID) fusionne le périphérique
     /// avec les autres périphériques virtuels (vJoy…) en une seule entrée.
     pub container_id: [u8; 16],
+    /// Identifiants matériels donnés à PnP (vide : ceux du framework, `HID_DEVICE_SYSTEM_VHF`).
+    pub hardware_ids: &'a [&'a str],
 }
 
 unsafe extern "system" fn trampoline(ctx: *mut c_void, device: *mut c_void, event: *const EventHeader) {
@@ -222,6 +224,8 @@ impl Device {
     pub fn create(cfg: &Config, handler: Handler) -> Result<Device, String> {
         let api = api()?;
         let instance = wide(cfg.instance_id);
+        // REG_MULTI_SZ : chaînes terminées par un zéro, plus un zéro final.
+        let hardware_ids: Vec<u16> = cfg.hardware_ids.iter().flat_map(|h| h.encode_utf16().chain(Some(0))).chain(Some(0)).collect();
         let raw = DeviceConfig {
             supported_events: EVENT_GET_FEATURE | EVENT_SET_FEATURE | EVENT_WRITE_REPORT,
             vendor_id: cfg.vendor_id,
@@ -231,7 +235,7 @@ impl Device {
             report_descriptor: cfg.descriptor.as_ptr() as *const c_void,
             container_id: cfg.container_id,
             instance_id: instance.as_ptr(),
-            hardware_ids: std::ptr::null(),
+            hardware_ids: if cfg.hardware_ids.is_empty() { std::ptr::null() } else { hardware_ids.as_ptr() },
             read_report_period_us: 0,
         };
         let handle = unsafe { (api.create)(&raw) };

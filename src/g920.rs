@@ -15,6 +15,32 @@ pub const PRODUCT_ID: u16 = 0xC262;
 /// du filtre G HUB (logi_joy_hid) ne s'attache pas au périphérique virtuel.
 pub const VERSION: u16 = 0x9601;
 
+/// Identifiant matériel donné au G920 virtuel. Avec la révision, ses collections deviennent
+/// `HID\VID_046D&PID_C262&REV_9601&Col01`… Sans lui, le framework de Microsoft annonce aussi
+/// `HID\VID_046D&PID_C262&Col01`, exactement ce que reconnaît le pilote de G HUB (logi_joy_hid) :
+/// son filtre s'attacherait au G920 virtuel et avalerait le retour de force HID++
+/// (constaté par SteeringWheelEmulator).
+pub const HARDWARE_ID: &str = r"HID\VID_046D&PID_C262&REV_9601";
+
+/// Nom montré pour les collections du G920 virtuel.
+pub const DISPLAY_NAME: &str = "Logitech G920 Driving Force Racing Wheel USB";
+
+/// Le nom de produit HID est donné par le framework de Microsoft (« Microsoft HID VHF Driver »)
+/// et ne peut pas être changé. On donne au moins aux collections du G920 virtuel le nom d'un
+/// vrai G920 (FriendlyName, DeviceDesc), lu par le Gestionnaire de périphériques et les API qui
+/// lisent la description du périphérique. Les collections apparaissent un peu après la création
+/// du périphérique : essais pendant 10 s, dans un fil à part.
+pub fn name_nodes_later() {
+    std::thread::spawn(|| {
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if crate::rootdrv::set_names("VID_046D&PID_C262&REV_9601&COL01", DISPLAY_NAME) > 0 {
+                return;
+            }
+        }
+    });
+}
+
 /// Descripteur HID authentique d'un G920 (168 octets) : collection joystick (rapport 1),
 /// puis deux collections HID++ (rapports 0x11 et 0x12, page vendeur 0xFF43).
 #[rustfmt::skip]
