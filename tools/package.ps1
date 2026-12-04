@@ -21,7 +21,9 @@ $env:CARGO_TARGET_DIR = $build
 $remap = @("--remap-path-prefix=$root=x360wheel-ffb")
 if ($env:CARGO_HOME) { $remap += "--remap-path-prefix=$($env:CARGO_HOME)=cargo" }
 $remap += "--remap-path-prefix=$($env:USERPROFILE)=home"
-$env:RUSTFLAGS = $remap -join ' '
+# Runtime C intégré : l'application et le pilote d'effets démarrent aussi sur un PC sans le
+# runtime Visual C++ (VCRUNTIME140.dll).
+$env:RUSTFLAGS = ($remap + '-C target-feature=+crt-static') -join ' '
 
 Write-Host 'Compilation (release, 64 bits)...'
 cmd /c "cargo build --release --workspace 2>&1"
@@ -52,6 +54,13 @@ foreach ($f in 'JoyMonitor.exe', 'vJoyMonitor.dll', 'msvcp120.dll', 'msvcr120.dl
         'mfc140u.dll', 'LBIndustrialCtrls.dll', 'vJoyInterfaceWrap.dll', 'vGenInterface.dll', 'msvcp140_1.dll') {
     Remove-Item (Join-Path $out "vjoy\x64\$f") -ErrorAction SilentlyContinue
 }
+# vJoyConfig et msvcp140 ont aussi besoin de vcruntime140_1.dll, absent du paquet vJoy : copié
+# depuis les fichiers redistribuables de Visual Studio (déploiement local prévu par Microsoft).
+$vsdir = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+$crt = Get-ChildItem (Join-Path $vsdir 'VC\Redist\MSVC') -Recurse -Filter vcruntime140_1.dll -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match '\\x64\\Microsoft\.VC\d+\.CRT\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+if (-not $crt) { throw 'vcruntime140_1.dll (x64) introuvable dans les fichiers redistribuables de Visual Studio' }
+Copy-Item $crt.FullName (Join-Path $out 'vjoy\x64\vcruntime140_1.dll') -Force
 Copy-To 'third_party\vigembus' 'vigembus'
 
 # WinUHid (pilote du G920 virtuel), compilé par tools\build-winuhid.ps1.
